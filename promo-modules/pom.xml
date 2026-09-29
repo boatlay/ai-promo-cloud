@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.boatlay</groupId>
+        <artifactId>ai-promo-cloud</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>promo-modules</artifactId>
+    <packaging>pom</packaging>
+
+    <description>核心业务微服务聚合：系统、商品、订单、营销秒杀、AI 智能</description>
+
+    <modules>
+        <module>promo-sys</module>
+        <module>promo-goods</module>
+        <module>promo-order</module>
+        <module>promo-marketing</module>
+        <module>promo-ai</module>
+    </modules>
+</project>

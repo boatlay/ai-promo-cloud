@@ -1,0 +1,44 @@
+target/
+*.class
+*.jar
+*.war
+*.ear
+!**/src/main/webapp/**/*.jar
+hs_err_pid*
+replay_pid*
+
+/.idea/
+out/
+*.iws
+*.iml
+*.ipr
+
+# ==================== 日志 ====================
+*.log
+logs/
+log/
+
+# ==================== 本地覆盖配置（不入库，示例见 application-local.yml.example）=======
+application-local.yml
+application-local.yaml
+application-local.properties
+*.local.yml
+*.local.yaml
+
+# ==================== Docker / 中间件数据卷（file/docker-compose.yml 挂载的数据）=======
+file/data/
+**/mysql-data/
+**/redis-data/
+**/nacos-data/
+**/rocketmq-data/
+**/minio-data/
+
+
+/file/
+/架构.md
+
+# ==================== 操作系统 ====================
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store

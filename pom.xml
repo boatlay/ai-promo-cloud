@@ -1,0 +1,308 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.boatlay</groupId>
+    <artifactId>ai-promo-cloud</artifactId>
+    <version>1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <modules>
+        <module>promo-common</module>
+        <module>promo-api</module>
+        <module>promo-gateway</module>
+        <module>promo-auth</module>
+        <module>promo-modules</module>
+    </modules>
+
+    <properties>
+        <java.version>21</java.version>
+
+        <!-- ===== 版本矩阵（必须成套使用，不可单独升级）=====
+             Spring Boot 3.2.x <-> Spring Cloud 2023.0.x <-> Spring Cloud Alibaba 2023.0.x -->
+        <spring-boot.version>3.2.5</spring-boot.version>
+        <spring-cloud.version>2023.0.1</spring-cloud.version>
+        <spring-cloud-alibaba.version>2023.0.1.0</spring-cloud-alibaba.version>
+
+        <!-- 数据访问层（Spring Boot/SCA BOM 未覆盖，需自行锁定）
+             注：mysql-connector-j、Redis/MongoDB/ES 各 starter 版本已由 spring-boot-dependencies 管理，无需声明 -->
+        <mybatis-plus.version>3.5.6</mybatis-plus.version>
+        <!-- 注意：shardingsphere-jdbc 坐标从 5.5.0 起才是 jar 打包（5.4.x 该坐标只有 pom） -->
+        <shardingsphere.version>5.5.1</shardingsphere.version>
+
+        <!-- 高并发中间件：rocketmq-spring 官方最新版仍为 Spring Boot 2.7 基线，
+             若在 Boot 3 下启动报错，改用 SCA BOM 已管理的 spring-cloud-starter-stream-rocketmq -->
+        <rocketmq-spring.version>2.3.0</rocketmq-spring.version>
+
+        <!-- 海量商品图片存储 -->
+        <minio.version>8.5.10</minio.version>
+
+        <!-- JWT 签发与解析 -->
+        <jjwt.version>0.12.5</jjwt.version>
+
+        <!-- AI 层：LangChain4j 为纯 Java 库，与 Spring Boot 版本无耦合；
+             spring-ai-alibaba 1.0.0-M2.1 编译基线为 Boot 3.3.x，3.2.5 下若启动冲突，
+             改用 SCA BOM 已管理的 spring-cloud-starter-alibaba-ai 2023.0.1.0 -->
+        <langchain4j.version>0.30.0</langchain4j.version>
+        <spring-ai-alibaba.version>1.0.0-M2.1</spring-ai-alibaba.version>
+        <!-- Spring AI 里程碑版本（仅发布在 repo.spring.io/milestone，见下方 <repositories>）。
+             必须显式锁定：SCA BOM 会把 spring-ai-core 压成 0.8.1，
+             而 spring-ai-alibaba 1.0.0-M2.1 实际编译依赖 1.0.0-M2 -->
+        <spring-ai.version>1.0.0-M2</spring-ai.version>
+
+        <!-- 构建插件 -->
+        <maven-compiler-plugin.version>3.11.0</maven-compiler-plugin.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- ============ Spring AI 显式锁定（必须在各 BOM import 之前声明以覆盖 SCA BOM）============
+                 SCA 2023.0.1.0 BOM 内含 spring-ai-core:0.8.1，会把 spring-ai-alibaba 传递的
+                 1.0.0-M2 压掉导致版本混用；三个构件统一锁为 spring-ai.version -->
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-core</artifactId>
+                <version>${spring-ai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-retry</artifactId>
+                <version>${spring-ai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-spring-boot-autoconfigure</artifactId>
+                <version>${spring-ai.version}</version>
+            </dependency>
+
+            <!-- ================= 基础框架 BOM（导入顺序：Boot -> Cloud -> Alibaba）================= -->
+
+            <!-- Spring Boot 依赖管理 BOM：统一管理 Spring Boot 所有组件版本
+                 同时覆盖：MySQL 驱动、Redis/MongoDB/ES/Data-JPA 各 starter、Spring Security、Lombok、JUnit -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Cloud：Gateway、OpenFeign、LoadBalancer、CircuitBreaker 等 -->
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Cloud Alibaba：Nacos 注册/配置、Sentinel 限流熔断、Seata 分布式事务、
+                 spring-cloud-starter-stream-rocketmq（Boot 3 下的 MQ 接入方式）、
+                 spring-cloud-starter-alibaba-ai（Boot 3.2 兼容的 AI starter） -->
+            <dependency>
+                <groupId>com.alibaba.cloud</groupId>
+                <artifactId>spring-cloud-alibaba-dependencies</artifactId>
+                <version>${spring-cloud-alibaba.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- ================= 数据访问层 ================= -->
+
+            <!-- MyBatis-Plus：管理 mybatis-plus-spring-boot3-starter 等全部模块 -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-bom</artifactId>
+                <version>${mybatis-plus.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- ShardingSphere-JDBC：订单分库分表，5.3+ 起以驱动方式接入
+                 （spring.datasource.driver-class-name=org.apache.shardingsphere.driver.ShardingSphereDriver） -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-jdbc</artifactId>
+                <version>${shardingsphere.version}</version>
+            </dependency>
+
+            <!-- ================= 高并发与中间件 ================= -->
+
+            <!-- RocketMQ：延迟队列（超时订单）、事务消息（分布式一致性）
+                 版本风险见 properties 中 rocketmq-spring.version 注释 -->
+            <dependency>
+                <groupId>org.apache.rocketmq</groupId>
+                <artifactId>rocketmq-spring-boot-starter</artifactId>
+                <version>${rocketmq-spring.version}</version>
+            </dependency>
+
+            <!-- ================= 海量商品图片存储 ================= -->
+
+            <!-- MinIO 对象存储 SDK -->
+            <dependency>
+                <groupId>io.minio</groupId>
+                <artifactId>minio</artifactId>
+                <version>${minio.version}</version>
+            </dependency>
+
+            <!-- ================= 安全与鉴权（JWT + RBAC 多租户）================= -->
+
+            <!-- JJWT 0.12.x 拆分为 api/impl/jackson 三个构件，impl 与 jackson 必须为 runtime -->
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-api</artifactId>
+                <version>${jjwt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-impl</artifactId>
+                <version>${jjwt.version}</version>
+                <scope>runtime</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-jackson</artifactId>
+                <version>${jjwt.version}</version>
+                <scope>runtime</scope>
+            </dependency>
+
+            <!-- ================= AI 营销副驾驶（Agent）================= -->
+
+            <!-- LangChain4j：Agent 多步推理、Function Calling -->
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-bom</artifactId>
+                <version>${langchain4j.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring AI Alibaba：版本兼容性说明见 properties 中的注释 -->
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-starter</artifactId>
+                <version>${spring-ai-alibaba.version}</version>
+            </dependency>
+
+            <!-- ================= 内部模块（版本随父工程，子模块引用时无需写 version）================= -->
+
+            <!-- 公共模块 -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-common-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-common-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-common-security</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- 接口聚合：Feign 客户端与 DTO/VO -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-api-goods</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-api-order</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- 基础服务 -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-gateway</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-auth</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- 核心业务微服务 -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-sys</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-goods</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-order</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-marketing</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-ai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+        </dependencies>
+    </dependencyManagement>
+
+    <!-- Spring AI 里程碑构件（1.0.0-M2 等）不发布到 Maven Central，仅存在于该仓库；
+         settings.xml 中 aliyun 镜像 mirrorOf=central 只拦截中央仓库，不会拦截此仓库 -->
+    <repositories>
+        <repository>
+            <id>spring-milestones</id>
+            <name>Spring Milestones</name>
+            <url>https://repo.spring.io/milestone</url>
+            <releases>
+                <!-- 里程碑版本号（如 1.0.0-M2）不含 -SNAPSHOT，按 release 构件处理，必须启用 -->
+                <enabled>true</enabled>
+            </releases>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
+
+    <build>
+        <!-- 子模块继承的插件版本统一在此锁定，子模块 plugins 中引用时无需再写 version -->
+        <pluginManagement>
+            <plugins>
+                <!-- 可执行微服务模块（gateway/auth/modules 各服务）打包 repackage 时引用 -->
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                    <version>${spring-boot.version}</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>${maven-compiler-plugin.version}</version>
+                <configuration>
+                    <source>${java.version}</source>
+                    <target>${java.version}</target>
+                    <!-- Java 21，开启预览特性 -->
+                    <compilerArgs>
+                        -enable-preview
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

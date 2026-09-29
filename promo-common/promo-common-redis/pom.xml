@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.boatlay</groupId>
+        <artifactId>ai-promo-cloud</artifactId>
+        <version>1.0-SNAPSHOT</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>promo-common-redis</artifactId>
+
+    <description>Redis 配置、Lua 脚本工具类（秒杀预扣减、商品多级缓存）</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-common-core</artifactId>
+        </dependency>
+
+        <!-- Lettuce 客户端由 Spring Boot BOM 管理，Lua 脚本通过 EXEC EVAL 执行 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+    </dependencies>
+</project>
