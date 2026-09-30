@@ -1,0 +1,40 @@
+package com.boatlay.promo.common.redis.config;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.StringRedisSerializer;
+
+/**
+ * Redis 序列化配置。
+ *
+ * <p>不用默认 JDK 序列化的理由：字节流带 \xac\xed 魔数前缀，Redis CLI 里无法肉眼排查，
+ * 且跨服务版本升级后反序列化易失败。此处约定：key 用 String、value 用 JSON。
+ *
+ * <p>注意：JSON 序列化会把类全限定名写入 \u0040type 字段以还原类型，
+ * 因此业务类改包名/类名后，存量缓存数据将无法反序列化，需要主动清理或加版本前缀。
+ */
+@Configuration
+public class RedisConfig {
+
+    @Bean
+    public RedisTemplate<String, Object> redisTemplate(RedisConnectionFactory factory) {
+        RedisTemplate<String, Object> template = new RedisTemplate<>();
+        template.setConnectionFactory(factory);
+
+        StringRedisSerializer stringSerializer = new StringRedisSerializer();
+        GenericJackson2JsonRedisSerializer jsonSerializer = new GenericJackson2JsonRedisSerializer();
+
+        // key / hashKey：String，CLI 直接可读，如 promo:goods:1001
+        template.setKeySerializer(stringSerializer);
+        template.setHashKeySerializer(stringSerializer);
+        // value / hashValue：JSON，对象可读、可还原类型
+        template.setValueSerializer(jsonSerializer);
+        template.setHashValueSerializer(jsonSerializer);
+
+        template.afterPropertiesSet();
+        return template;
+    }
+}
