@@ -7,6 +7,9 @@ target/
 hs_err_pid*
 replay_pid*
 
+# ==================== 测试源码（不入库）=======
+**/src/test/
+
 /.idea/
 out/
 *.iws
