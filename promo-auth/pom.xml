@@ -15,6 +15,13 @@
     <description>认证中心：登录校验、JWT 签发、多租户 RBAC 鉴权入口</description>
 
     <dependencies>
+        <!-- Lombok：本模块 Controller/DTO 直接使用，需自行声明（core 中为 optional 不传递） -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- 统一返回结果与全局异常处理 -->
         <dependency>
             <groupId>com.boatlay</groupId>
@@ -51,6 +58,13 @@
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
+        </dependency>
+
+        <!-- 测试：JUnit5，版本由父工程 BOM 统一管理 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
