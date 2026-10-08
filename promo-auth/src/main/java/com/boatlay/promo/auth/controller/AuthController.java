@@ -1,0 +1,73 @@
+package com.boatlay.promo.auth.controller;
+
+import com.boatlay.promo.auth.dto.LoginRequest;
+import com.boatlay.promo.auth.dto.RegisterRequest;
+import com.boatlay.promo.auth.service.AuthService;
+import com.boatlay.promo.common.core.result.Result;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 认证接口：登录签发 token、注册、刷新。
+ * 路径以 /auth 开头，与网关白名单前缀保持一致。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/auth")
+@RequiredArgsConstructor
+public class AuthController {
+
+    private final AuthService authService;
+
+    /**
+     * 登录：校验用户名密码，成功返回 JWT。
+     * 200    成功，data 为 token 字符串
+     * 401    账号或密码错误
+     */
+    @PostMapping("/login")
+    public Result<String> login(@Valid @RequestBody LoginRequest request) {
+        return Result.ok(authService.login(request));
+    }
+
+    /**
+     * 续期：旧 token（未过期）换发新 token。
+     * 200    成功，data 为新 token
+     * 401    旧 token 无效或已过期
+     */
+    @PostMapping("/refresh")
+    public Result<String> refresh(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ")) {
+            return Result.fail(401, "未登录或登录已过期");
+        }
+        return Result.ok(authService.refresh(authorization.substring(7)));
+    }
+
+    /**
+     * 登出：无状态架构，服务端无会话可销毁，客户端清除本地 token 即生效。
+     * 200    成功
+     */
+    @PostMapping("/logout")
+    public Result<Void> logout() {
+        authService.logout();
+        return Result.ok();
+    }
+
+    /**
+     * 注册：当前开放注册到默认租户，生产环境需加邀请码/审核。
+     * 200    成功
+     * 400    参数非法或用户名已存在
+     */
+    @PostMapping("/register")
+    public Result<Void> register(@Valid @RequestBody RegisterRequest request) {
+        authService.register(request);
+        return Result.ok();
+    }
+}

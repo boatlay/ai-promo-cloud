@@ -1,0 +1,3 @@
+NACOS_ADDR: <你的Nacos地址>:8848
+DB_HOST: <你的MySQL地址>
+DB_PASSWORD: <你的密码>
