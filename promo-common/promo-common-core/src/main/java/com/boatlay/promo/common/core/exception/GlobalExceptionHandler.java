@@ -3,9 +3,13 @@ package com.boatlay.promo.common.core.exception;
 import com.boatlay.promo.common.core.result.Code;
 import com.boatlay.promo.common.core.result.Result;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
  * 全局异常处理器。
@@ -25,6 +29,34 @@ public class GlobalExceptionHandler {
                 .map(f -> f.getField() + " " + f.getDefaultMessage())
                 .orElse(Code.PARAM_INVALID.getMessage());
         return Result.fail(Code.PARAM_INVALID.getCode(), message);
+    }
+
+    /** 路径变量或查询参数类型不匹配：最常见的是 URL 粘贴时混入不可见字符（如不换行空格），导致 id 转 Long 失败 */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public Result<Void> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        log.warn("参数类型不匹配: name={}, value={}", e.getName(), e.getValue());
+        return Result.fail(Code.PARAM_INVALID.getCode(), "参数 " + e.getName() + " 格式错误，请检查是否混入了空格或特殊字符");
+    }
+
+    /** 请求体读取失败：JSON 语法错误、字段类型无法转换等，多由手工构造请求引起 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public Result<Void> handleMessageNotReadable(HttpMessageNotReadableException e) {
+        log.warn("请求体解析失败: {}", e.getMessage());
+        return Result.fail(Code.PARAM_INVALID.getCode(), "请求体格式错误，请检查是否为合法 JSON");
+    }
+
+    /** Content-Type 不支持：接口按 application/json 消费请求体时传入了其它类型 */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public Result<Void> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        log.warn("不支持的 Content-Type: {}", e.getContentType());
+        return Result.fail(Code.PARAM_INVALID.getCode(), "Content-Type 不支持，请使用 application/json");
+    }
+
+    /** 请求方法不支持：如把 GET 接口当 POST 调 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public Result<Void> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("请求方法不支持: {}", e.getMethod());
+        return Result.fail(Code.PARAM_INVALID.getCode(), "请求方法不支持，请检查请求用的 GET/POST/PUT/DELETE");
     }
 
     /** 业务异常：返回业务码与提示，属预期流程，只记 warn 不记 error */

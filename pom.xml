@@ -301,6 +301,8 @@
                 <configuration>
                     <source>${java.version}</source>
                     <target>${java.version}</target>
+                    <!-- 保留方法参数名，@PathVariable/@RequestParam 等依赖参数名反射解析 -->
+                    <parameters>true</parameters>
                     <!-- Java 21，开启预览特性 -->
                     <compilerArgs>
                         --enable-preview
