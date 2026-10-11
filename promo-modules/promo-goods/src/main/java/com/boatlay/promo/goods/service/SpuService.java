@@ -1,0 +1,300 @@
+package com.boatlay.promo.goods.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.StringUtils;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.boatlay.promo.common.core.exception.BizException;
+import com.boatlay.promo.common.core.result.Code;
+import com.boatlay.promo.common.core.result.PageResult;
+import com.boatlay.promo.goods.dto.SkuItem;
+import com.boatlay.promo.goods.dto.SkuStockRequest;
+import com.boatlay.promo.goods.dto.SkuVO;
+import com.boatlay.promo.goods.dto.SpuCreateRequest;
+import com.boatlay.promo.goods.dto.SpuDetailVO;
+import com.boatlay.promo.goods.dto.SpuPageQuery;
+import com.boatlay.promo.goods.dto.SpuStatusRequest;
+import com.boatlay.promo.goods.dto.SpuUpdateRequest;
+import com.boatlay.promo.goods.dto.SpuVO;
+import com.boatlay.promo.goods.entity.Sku;
+import com.boatlay.promo.goods.entity.Spu;
+import com.boatlay.promo.goods.mapper.CategoryMapper;
+import com.boatlay.promo.goods.mapper.SkuMapper;
+import com.boatlay.promo.goods.mapper.SpuMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 商品管理：SPU 聚合 SKU，冗余价格与库存为 SKU 汇总，列表查询免联表。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SpuService {
+
+    /** 单页上限：防止调用方传超大 pageSize 变相拉全表 */
+    private static final int MAX_PAGE_SIZE = 100;
+
+    /** 单商品 SKU 上限：约束一次提交的规模，也保证编码查重的 IN 查询可控 */
+    private static final int MAX_SKU_SIZE = 50;
+
+    /** 多租户注册流程未开放，当前仅存在默认租户，与系统服务同一取值 */
+    private static final String DEFAULT_TENANT_ID = "tenant_default";
+
+    private final SpuMapper spuMapper;
+
+    private final SkuMapper skuMapper;
+
+    private final CategoryMapper categoryMapper;
+
+    /**
+     * 新增商品：SPU 与 SKU 同事务落库，任一步失败整体回滚。
+     * 冗余价格取 SKU 最低价、库存取 SKU 合计，保存后列表即可直出。
+     */
+    @Transactional
+    public Long create(SpuCreateRequest request) {
+        requireCategory(request.getCategoryId());
+        List<SkuItem> items = request.getSkus();
+        requireSkuSize(items);
+        requireSkuCodesUnique(items, Set.of());
+
+        Spu spu = new Spu();
+        spu.setTenantId(DEFAULT_TENANT_ID);
+        spu.setCategoryId(request.getCategoryId());
+        spu.setTitle(request.getTitle());
+        spu.setSubTitle(request.getSubTitle());
+        spu.setMainImage(request.getMainImage());
+        spu.setDetail(request.getDetail());
+        spu.setPrice(items.stream().map(SkuItem::getPrice).min(BigDecimal::compareTo).orElse(BigDecimal.ZERO));
+        spu.setStock(items.stream().mapToInt(SkuItem::getStock).sum());
+        // 新建商品为草稿态，SKU 全部就位后由上架接口切换到在售
+        spu.setStatus(0);
+        spuMapper.insert(spu);
+
+        for (SkuItem item : items) {
+            skuMapper.insert(buildSku(spu.getId(), item));
+        }
+
+        log.info("新增商品 spuId={} title={} skuCount={}", spu.getId(), spu.getTitle(), items.size());
+        return spu.getId();
+    }
+
+    /**
+     * 商品分页列表：类目 / 状态 / 标题关键字任选组合过滤，创建时间倒序。
+     * 价格库存直接读冗余列，不联查 SKU。
+     */
+    public PageResult<SpuVO> page(SpuPageQuery query) {
+        int pageNum = Math.max(query.getPageNum(), 1);
+        int pageSize = Math.min(Math.max(query.getPageSize(), 1), MAX_PAGE_SIZE);
+
+        LambdaQueryWrapper<Spu> wrapper = new LambdaQueryWrapper<Spu>()
+                .eq(query.getCategoryId() != null, Spu::getCategoryId, query.getCategoryId())
+                .eq(query.getStatus() != null, Spu::getStatus, query.getStatus())
+                .like(StringUtils.isNotBlank(query.getKeyword()),
+                        Spu::getTitle, query.getKeyword())
+                .orderByDesc(Spu::getCreatedAt);
+
+        IPage<Spu> page = spuMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        List<SpuVO> records = page.getRecords().stream().map(this::toVO).toList();
+
+        log.info("商品分页查询 pageNum={} pageSize={} total={}", pageNum, pageSize, page.getTotal());
+        return new PageResult<>(records, page.getTotal(), pageNum, pageSize);
+    }
+
+    /** 商品详情：SPU 全字段与 SKU 列表聚合返回。 */
+    public SpuDetailVO detail(Long id) {
+        Spu spu = requireSpu(id);
+        List<SkuVO> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                        .eq(Sku::getSpuId, id)
+                        .orderByAsc(Sku::getId))
+                .stream().map(this::toSkuVO).toList();
+
+        SpuDetailVO vo = new SpuDetailVO();
+        BeanUtils.copyProperties(spu, vo);
+        vo.setSkus(skus);
+        return vo;
+    }
+
+    /**
+     * 修改商品：基础字段直接更新；SKU 列表非空时按整体同步处理，
+     * 同步后重算冗余汇总，与详情、列表的展示口径保持一致。
+     */
+    @Transactional
+    public void update(Long id, SpuUpdateRequest request) {
+        Spu spu = requireSpu(id);
+        requireCategory(request.getCategoryId());
+
+        spu.setCategoryId(request.getCategoryId());
+        spu.setTitle(request.getTitle());
+        spu.setSubTitle(request.getSubTitle());
+        spu.setMainImage(request.getMainImage());
+        spu.setDetail(request.getDetail());
+
+        if (request.getSkus() != null) {
+            syncSkus(id, request.getSkus());
+            refreshSummary(spu);
+        }
+        spuMapper.updateById(spu);
+
+        log.info("修改商品 spuId={} title={}", id, spu.getTitle());
+    }
+
+    /** 上下架状态流转：请求只接受 1 上架与 2 下架，草稿态由创建流程进入。 */
+    public void updateStatus(Long id, SpuStatusRequest request) {
+        Spu spu = requireSpu(id);
+        spu.setStatus(Integer.valueOf(request.getStatus()));
+        spuMapper.updateById(spu);
+
+        log.info("商品状态变更 spuId={} status={}", id, request.getStatus());
+    }
+
+    /** 删除商品：上架中先下架，删除后级联清理 SKU。 */
+    @Transactional
+    public void delete(Long id) {
+        Spu spu = requireSpu(id);
+        if (spu.getStatus() == 1) {
+            throw new BizException(Code.PARAM_INVALID, "商品处于上架中，请先下架再删除");
+        }
+        spuMapper.deleteById(id);
+        skuMapper.delete(new LambdaQueryWrapper<Sku>().eq(Sku::getSpuId, id));
+
+        log.info("删除商品 spuId={} title={}", id, spu.getTitle());
+    }
+
+    /** 调整 SKU 库存：覆盖式设置目标值，同时刷新所属 SPU 的库存汇总。 */
+    @Transactional
+    public void adjustStock(Long skuId, SkuStockRequest request) {
+        Sku sku = skuMapper.selectById(skuId);
+        if (sku == null) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 不存在");
+        }
+        sku.setStock(request.getStock());
+        skuMapper.updateById(sku);
+
+        Spu spu = requireSpu(sku.getSpuId());
+        refreshSummary(spu);
+        spuMapper.updateById(spu);
+
+        log.info("调整库存 skuId={} stock={} spuId={}", skuId, request.getStock(), spu.getId());
+    }
+
+    private Spu requireSpu(Long id) {
+        Spu spu = spuMapper.selectById(id);
+        if (spu == null) {
+            throw new BizException(Code.PARAM_INVALID, "商品不存在");
+        }
+        return spu;
+    }
+
+    private void requireCategory(Long categoryId) {
+        if (categoryMapper.selectById(categoryId) == null) {
+            throw new BizException(Code.PARAM_INVALID, "类目不存在");
+        }
+    }
+
+    private void requireSkuSize(List<SkuItem> items) {
+        if (items.size() > MAX_SKU_SIZE) {
+            throw new BizException(Code.PARAM_INVALID, "单商品 SKU 数量不能超过 " + MAX_SKU_SIZE + " 条");
+        }
+    }
+
+    /** SKU 编码唯一性：请求内去重与库内占用两步校验，更新时排除仍保留的既有 SKU */
+    private void requireSkuCodesUnique(List<SkuItem> items, Set<Long> excludeIds) {
+        Set<String> codes = items.stream().map(SkuItem::getSkuCode).collect(Collectors.toSet());
+        if (codes.size() != items.size()) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 编码在请求内重复");
+        }
+        Long exists = skuMapper.selectCount(new LambdaQueryWrapper<Sku>()
+                .eq(Sku::getTenantId, DEFAULT_TENANT_ID)
+                .in(Sku::getSkuCode, codes)
+                .notIn(!excludeIds.isEmpty(), Sku::getId, excludeIds));
+        if (exists > 0) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 编码已存在");
+        }
+    }
+
+    /**
+     * SKU 整体同步：带 id 更新、无 id 新增、库中缺席的删除。
+     * 保留既有 SKU 的 id 与销量，避免订单引用失联、销量被清零。
+     */
+    private void syncSkus(Long spuId, List<SkuItem> items) {
+        requireSkuSize(items);
+        Set<Long> keepIds = items.stream().map(SkuItem::getId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        requireSkuCodesUnique(items, keepIds);
+
+        List<Sku> existing = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                .eq(Sku::getSpuId, spuId));
+        Map<Long, Sku> existingMap = existing.stream()
+                .collect(Collectors.toMap(Sku::getId, sku -> sku));
+
+        for (SkuItem item : items) {
+            if (item.getId() != null && !existingMap.containsKey(item.getId())) {
+                throw new BizException(Code.PARAM_INVALID, "SKU 不存在或不属于该商品");
+            }
+        }
+        for (SkuItem item : items) {
+            if (item.getId() == null) {
+                skuMapper.insert(buildSku(spuId, item));
+                continue;
+            }
+            Sku sku = existingMap.get(item.getId());
+            sku.setSkuCode(item.getSkuCode());
+            sku.setSpecs(item.getSpecs());
+            sku.setPrice(item.getPrice());
+            sku.setStock(item.getStock());
+            sku.setImage(item.getImage());
+            skuMapper.updateById(sku);
+        }
+
+        List<Long> removeIds = existing.stream().map(Sku::getId)
+                .filter(skuId -> !keepIds.contains(skuId)).toList();
+        if (!removeIds.isEmpty()) {
+            skuMapper.deleteBatchIds(removeIds);
+        }
+    }
+
+    private Sku buildSku(Long spuId, SkuItem item) {
+        Sku sku = new Sku();
+        sku.setTenantId(DEFAULT_TENANT_ID);
+        sku.setSpuId(spuId);
+        sku.setSkuCode(item.getSkuCode());
+        sku.setSpecs(item.getSpecs());
+        sku.setPrice(item.getPrice());
+        sku.setStock(item.getStock());
+        sku.setSales(0);
+        sku.setImage(item.getImage());
+        sku.setStatus(1);
+        return sku;
+    }
+
+    /** 重算冗余汇总：价格取 SKU 最低价、库存取合计，SKU 变更后必须跟随刷新 */
+    private void refreshSummary(Spu spu) {
+        List<Sku> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                .eq(Sku::getSpuId, spu.getId()));
+        skus.stream().map(Sku::getPrice).min(BigDecimal::compareTo).ifPresent(spu::setPrice);
+        spu.setStock(skus.stream().mapToInt(Sku::getStock).sum());
+    }
+
+    private SpuVO toVO(Spu source) {
+        SpuVO vo = new SpuVO();
+        BeanUtils.copyProperties(source, vo);
+        return vo;
+    }
+
+    private SkuVO toSkuVO(Sku source) {
+        SkuVO vo = new SkuVO();
+        BeanUtils.copyProperties(source, vo);
+        return vo;
+    }
+}

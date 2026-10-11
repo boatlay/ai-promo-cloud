@@ -1,6 +1,7 @@
 package com.boatlay.promo.sys.cache;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.boatlay.promo.common.security.perm.PermCacheKeys;
 import com.boatlay.promo.sys.entity.RoleMenu;
 import com.boatlay.promo.sys.entity.UserRole;
 import com.boatlay.promo.sys.mapper.RoleMenuMapper;
@@ -34,10 +35,6 @@ import java.util.function.Supplier;
 @RequiredArgsConstructor
 public class PermCacheService {
 
-    /** 集合出现该值即视为拥有全部权限 */
-    public static final String PERM_ALL = "*";
-
-    private static final String KEY_PREFIX = "promo:sys:perms:";
     private static final Duration TTL = Duration.ofMinutes(30);
 
     private final RedisTemplate<String, Object> redisTemplate;
@@ -144,6 +141,6 @@ public class PermCacheService {
     }
 
     private String key(Long userId) {
-        return KEY_PREFIX + userId;
+        return PermCacheKeys.userKey(userId);
     }
 }

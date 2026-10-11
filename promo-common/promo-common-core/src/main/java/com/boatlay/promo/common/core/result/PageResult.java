@@ -1,4 +1,4 @@
-package com.boatlay.promo.sys.dto;
+package com.boatlay.promo.common.core.result;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
