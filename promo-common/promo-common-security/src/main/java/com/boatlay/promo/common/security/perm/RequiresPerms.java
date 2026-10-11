@@ -1,4 +1,4 @@
-package com.boatlay.promo.sys.security;
+package com.boatlay.promo.common.security.perm;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;

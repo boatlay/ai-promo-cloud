@@ -27,6 +27,11 @@ spring:
           predicates:
             - Path=/sys/**
 
+        - id: promo-goods
+          uri: lb://promo-goods
+          predicates:
+            - Path=/goods/**
+
 promo:
   security:
     jwt-secret: ${JWT_SECRET:ai-promo-cloud-dev-secret-key-0123456789}

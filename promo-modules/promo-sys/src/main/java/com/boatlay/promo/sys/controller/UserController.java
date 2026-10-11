@@ -2,14 +2,14 @@ package com.boatlay.promo.sys.controller;
 
 import com.boatlay.promo.sys.dto.AssignRolesRequest;
 import com.boatlay.promo.sys.dto.MenuTreeNodeVO;
-import com.boatlay.promo.sys.dto.PageResult;
 import com.boatlay.promo.sys.dto.RoleVO;
 import com.boatlay.promo.sys.dto.UserCreateRequest;
 import com.boatlay.promo.sys.dto.UserPageQuery;
 import com.boatlay.promo.sys.dto.UserUpdateRequest;
 import com.boatlay.promo.sys.dto.UserVO;
-import com.boatlay.promo.sys.security.RequiresPerms;
+import com.boatlay.promo.common.security.perm.RequiresPerms;
 import com.boatlay.promo.sys.service.UserService;
+import com.boatlay.promo.common.core.result.PageResult;
 import com.boatlay.promo.common.core.result.Result;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;

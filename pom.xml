@@ -220,6 +220,11 @@
                 <artifactId>promo-api-order</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-api-sys</artifactId>
+                <version>${project.version}</version>
+            </dependency>
 
             <!-- 基础服务 -->
             <dependency>

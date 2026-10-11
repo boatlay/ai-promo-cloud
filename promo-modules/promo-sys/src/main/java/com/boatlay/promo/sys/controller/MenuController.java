@@ -4,7 +4,7 @@ import com.boatlay.promo.common.core.result.Result;
 import com.boatlay.promo.sys.dto.MenuCreateRequest;
 import com.boatlay.promo.sys.dto.MenuTreeNodeVO;
 import com.boatlay.promo.sys.dto.MenuUpdateRequest;
-import com.boatlay.promo.sys.security.RequiresPerms;
+import com.boatlay.promo.common.security.perm.RequiresPerms;
 import com.boatlay.promo.sys.service.MenuService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;

@@ -6,10 +6,11 @@ import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
+import com.boatlay.promo.common.core.result.PageResult;
+import com.boatlay.promo.common.security.perm.PermChecker;
 import com.boatlay.promo.sys.cache.PermCacheService;
 import com.boatlay.promo.sys.dto.AssignRolesRequest;
 import com.boatlay.promo.sys.dto.MenuTreeNodeVO;
-import com.boatlay.promo.sys.dto.PageResult;
 import com.boatlay.promo.sys.dto.RoleVO;
 import com.boatlay.promo.sys.dto.UserCreateRequest;
 import com.boatlay.promo.sys.dto.UserPageQuery;
@@ -46,7 +47,7 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class UserService {
+public class UserService implements PermChecker {
 
     /** 单页上限：防止调用方传超大 pageSize 变相拉全表 */
     private static final int MAX_PAGE_SIZE = 100;
@@ -217,9 +218,17 @@ public class UserService {
      * 权限集合走 Redis 缓存（未命中回源并回填），命中后内存内完成比对；
      * 用户不存在或无权限统一不通过，不暴露具体原因。
      */
+    @Override
     public boolean hasAnyPerms(Long userId, Collection<String> requiredPerms) {
-        Set<String> perms = permCacheService.getOrLoad(userId, () -> loadPerms(userId));
-        return perms.contains(PermCacheService.PERM_ALL) || perms.stream().anyMatch(requiredPerms::contains);
+        return PermChecker.matches(resolvePerms(userId), requiredPerms);
+    }
+
+    /**
+     * 解析用户权限集合：缓存优先，未命中回源并回填；超管返回哨兵集合。
+     * 本服务鉴权与内部权限接口共用同一口径。
+     */
+    public Set<String> resolvePerms(Long userId) {
+        return permCacheService.getOrLoad(userId, () -> loadPerms(userId));
     }
 
     /**
@@ -242,7 +251,7 @@ public class UserService {
             return Set.of();
         }
         if (roles.stream().anyMatch(role -> SUPER_ADMIN_ROLE_CODE.equals(role.getRoleCode()))) {
-            return Set.of(PermCacheService.PERM_ALL);
+            return Set.of(PermChecker.ALL_PERMS);
         }
 
         List<Long> menuIds = roleMenuMapper.selectList(new LambdaQueryWrapper<RoleMenu>()
