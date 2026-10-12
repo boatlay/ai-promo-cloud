@@ -10,6 +10,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
  * 全局异常处理器。
@@ -57,6 +58,13 @@ public class GlobalExceptionHandler {
     public Result<Void> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
         log.warn("请求方法不支持: {}", e.getMethod());
         return Result.fail(Code.PARAM_INVALID.getCode(), "请求方法不支持，请检查请求用的 GET/POST/PUT/DELETE");
+    }
+
+    /** 上传文件超过 multipart 大小上限：属请求侧问题，返回 400 而非兜底 500 */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public Result<Void> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException e) {
+        log.warn("上传文件超限: size={}", e.getMaxUploadSize());
+        return Result.fail(Code.PARAM_INVALID.getCode(), "上传文件超过大小限制");
     }
 
     /** 业务异常：返回业务码与提示，属预期流程，只记 warn 不记 error */
