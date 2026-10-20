@@ -26,9 +26,12 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
-      database: 1
+      # 用 0 号库：权限缓存由 sys 写入，读方必须与写方同库；秒杀额度与抢购结果也在这个库
+      database: 0
 
-  rocketmq:
-    name-server: ${ROCKETMQ_ADDR:localhost:9876}
-    producer:
-      group: promo-marketing-producer
+# RocketMQ：异步下单削峰与延迟消息超时取消
+# starter 绑定的是顶层 rocketmq 前缀，缩进挂到 spring 下面会静默读不到，回落到默认的 localhost:9876
+rocketmq:
+  name-server: ${ROCKETMQ_ADDR:localhost:9876}
+  producer:
+    group: promo-marketing-producer

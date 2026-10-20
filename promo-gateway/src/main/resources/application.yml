@@ -32,6 +32,16 @@ spring:
           predicates:
             - Path=/goods/**
 
+        - id: promo-order
+          uri: lb://promo-order
+          predicates:
+            - Path=/order/**
+
+        - id: promo-marketing
+          uri: lb://promo-marketing
+          predicates:
+            - Path=/marketing/**
+
 promo:
   security:
     jwt-secret: ${JWT_SECRET:ai-promo-cloud-dev-secret-key-0123456789}

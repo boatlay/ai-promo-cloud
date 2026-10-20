@@ -42,6 +42,12 @@
             <artifactId>promo-api-sys</artifactId>
         </dependency>
 
+        <!-- 本服务的对外契约：内部库存接口的请求体与 Feign 接口同源，避免两侧字段漂移 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-goods</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

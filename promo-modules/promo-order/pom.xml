@@ -16,6 +16,13 @@
     <description>订单服务：下单逻辑、ShardingSphere 订单分库分表、超时订单取消</description>
 
     <dependencies>
+        <!-- Lombok：本模块 Entity/DTO 直接使用，需自行声明（core 中为 optional 不传递） -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>com.boatlay</groupId>
             <artifactId>promo-common-core</artifactId>
@@ -23,6 +30,30 @@
         <dependency>
             <groupId>com.boatlay</groupId>
             <artifactId>promo-common-security</artifactId>
+        </dependency>
+
+        <!-- 权限缓存直读：订单侧只读 sys 维护的用户权限集合 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-common-redis</artifactId>
+        </dependency>
+
+        <!-- 系统服务 Feign 客户端：权限缓存未命中时回源取用户权限 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-sys</artifactId>
+        </dependency>
+
+        <!-- 商品服务 Feign 客户端：下单扣减库存与商品快照（openfeign 随本依赖传递引入） -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-goods</artifactId>
+        </dependency>
+
+        <!-- Feign 以服务名寻址，需 Spring Cloud LoadBalancer -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
         </dependency>
 
         <dependency>
@@ -59,6 +90,19 @@
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- 秒杀消息契约：topic / 消费组 / 消息体与营销侧共用一份定义，两边不各写一遍 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-order</artifactId>
+        </dependency>
+
+        <!-- 测试：JUnit5 与 Mockito，版本由父工程 BOM 统一管理 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

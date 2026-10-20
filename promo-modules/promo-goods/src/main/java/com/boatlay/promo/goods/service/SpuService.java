@@ -1,9 +1,13 @@
 package com.boatlay.promo.goods.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.boatlay.promo.api.goods.dto.SkuQuantityItem;
+import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
+import com.boatlay.promo.api.goods.dto.StockChangeRequest;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
 import com.boatlay.promo.common.core.result.PageResult;
@@ -28,6 +32,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -186,6 +192,156 @@ public class SpuService {
         spuMapper.updateById(spu);
 
         log.info("调整库存 skuId={} stock={} spuId={}", skuId, request.getStock(), spu.getId());
+    }
+
+    /**
+     * 下单扣减库存：订单服务经内部接口调用，明细整批成功或整批失败。
+     * 扣减同时累加销量，在售状态与租户归属逐条校验；
+     * 返回扣减口径的商品快照，订单服务凭它落订单项，不必再查一次商品。
+     */
+    @Transactional
+    public List<SkuSnapshotVO> deductStock(StockChangeRequest request) {
+        return changeStock(request, StockOp.DEDUCT);
+    }
+
+    /** 取消订单回补库存：与扣减对称，冲回销量时兜底不为负。 */
+    @Transactional
+    public void restoreStock(StockChangeRequest request) {
+        changeStock(request, StockOp.RESTORE);
+    }
+
+    /**
+     * 活动圈量：把限量活动的库存从商品里划走，只减库存不计销量。
+     * 秒杀额度不是真实成交，计进销量会让商品页销量虚高，活动结束时也无从冲销。
+     */
+    @Transactional
+    public void lockStock(StockChangeRequest request) {
+        changeStock(request, StockOp.LOCK);
+    }
+
+    /** 活动结束或取消：把未售完的圈量额度逐条还给商品，同样不动销量。 */
+    @Transactional
+    public void unlockStock(StockChangeRequest request) {
+        changeStock(request, StockOp.UNLOCK);
+    }
+
+    /**
+     * SKU 只读快照：供营销服务建秒杀活动时校验商品与取原价，不动库存、不计销量。
+     * 校验口径与扣减一致（归属租户 + SPU/SKU 都在售），两边拿到的标题、规格、价格不会分叉。
+     */
+    public SkuSnapshotVO skuSnapshot(Long skuId, String tenantId) {
+        Sku sku = skuMapper.selectById(skuId);
+        if (sku == null) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 不存在");
+        }
+        if (!sku.getTenantId().equals(tenantId)) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 不属于该租户：" + sku.getSkuCode());
+        }
+        Spu spu = requireSpu(sku.getSpuId());
+        if (spu.getStatus() != 1 || sku.getStatus() != 1) {
+            throw new BizException(Code.PARAM_INVALID, "商品不在售，无法参加秒杀：" + spu.getTitle());
+        }
+        return buildSnapshot(sku, spu, 0);
+    }
+
+    /**
+     * 库存变更落地：逐条条件更新，从库存取数的动作带上 stock >= quantity 的守卫，
+     * 影响行数为 0 即库存被并发订走，直接失败让整批事务回滚，杜绝超卖。
+     * 数量是校验过的正整数，拼进 SQL 不存在注入风险。
+     */
+    private List<SkuSnapshotVO> changeStock(StockChangeRequest request, StockOp op) {
+        List<SkuQuantityItem> items = request.getItems();
+        if (items.size() > MAX_SKU_SIZE) {
+            throw new BizException(Code.PARAM_INVALID, "单次库存变更的 SKU 不能超过 " + MAX_SKU_SIZE + " 条");
+        }
+
+        List<SkuSnapshotVO> snapshots = new ArrayList<>();
+        Set<Long> spuIds = new LinkedHashSet<>();
+        for (SkuQuantityItem item : items) {
+            int quantity = item.getQuantity();
+            Sku sku = skuMapper.selectById(item.getSkuId());
+            if (sku == null) {
+                throw new BizException(Code.PARAM_INVALID, "SKU 不存在");
+            }
+            if (!sku.getTenantId().equals(request.getTenantId())) {
+                throw new BizException(Code.PARAM_INVALID, "SKU 不属于该租户：" + sku.getSkuCode());
+            }
+
+            Spu spu = null;
+            if (op.fromStock) {
+                spu = requireSpu(sku.getSpuId());
+                if (spu.getStatus() != 1) {
+                    throw new BizException(Code.PARAM_INVALID, "商品不在售，无法" + op.scene + "：" + spu.getTitle());
+                }
+            }
+
+            String delta = switch (op) {
+                case DEDUCT -> "stock = stock - " + quantity + ", sales = sales + " + quantity;
+                case RESTORE -> "stock = stock + " + quantity + ", sales = GREATEST(sales - " + quantity + ", 0)";
+                case LOCK -> "stock = stock - " + quantity;
+                case UNLOCK -> "stock = stock + " + quantity;
+            };
+            int rows = skuMapper.update(null, new LambdaUpdateWrapper<Sku>()
+                    .eq(Sku::getId, sku.getId())
+                    .ge(op.fromStock, Sku::getStock, quantity)
+                    .setSql(delta));
+            if (rows == 0) {
+                throw new BizException(Code.PARAM_INVALID, "SKU 库存不足：" + sku.getSkuCode());
+            }
+            spuIds.add(sku.getSpuId());
+
+            if (op.withSnapshot) {
+                snapshots.add(buildSnapshot(sku, spu, quantity));
+            }
+        }
+
+        // SPU 的库存是 SKU 汇总冗余，明细动过就要跟着重算
+        for (Long spuId : spuIds) {
+            Spu spu = requireSpu(spuId);
+            refreshSummary(spu);
+            spuMapper.updateById(spu);
+        }
+
+        log.info("库存变更 tenantId={} op={} skuCount={} spuCount={}",
+                request.getTenantId(), op.label, items.size(), spuIds.size());
+        return snapshots;
+    }
+
+    /**
+     * 库存变更动作：订单口径计销量，活动口径只圈量。
+     * fromStock 决定库存方向与不足守卫，withSnapshot 只在下单时需要快照落订单项。
+     */
+    private enum StockOp {
+        DEDUCT(true, true, "扣减", "下单"),
+        RESTORE(false, false, "回补", "回补"),
+        LOCK(true, false, "圈量", "参加秒杀"),
+        UNLOCK(false, false, "释放", "释放");
+
+        private final boolean fromStock;
+        private final boolean withSnapshot;
+        private final String label;
+        private final String scene;
+
+        StockOp(boolean fromStock, boolean withSnapshot, String label, String scene) {
+            this.fromStock = fromStock;
+            this.withSnapshot = withSnapshot;
+            this.label = label;
+            this.scene = scene;
+        }
+    }
+
+    /** 快照取自扣减同一条链路上已读到的 SKU 与 SPU，不额外发查询；只读快照的 quantity 恒为 0 */
+    private SkuSnapshotVO buildSnapshot(Sku sku, Spu spu, int quantity) {
+        SkuSnapshotVO snapshot = new SkuSnapshotVO();
+        snapshot.setSkuId(sku.getId());
+        snapshot.setSpuId(sku.getSpuId());
+        snapshot.setSkuCode(sku.getSkuCode());
+        snapshot.setSpuTitle(spu.getTitle());
+        snapshot.setImage(sku.getImage());
+        snapshot.setSpecs(sku.getSpecs());
+        snapshot.setPrice(sku.getPrice());
+        snapshot.setQuantity(quantity);
+        return snapshot;
     }
 
     private Spu requireSpu(Long id) {
