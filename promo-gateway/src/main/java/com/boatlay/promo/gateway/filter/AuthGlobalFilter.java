@@ -32,8 +32,12 @@ import java.util.List;
 @Component
 public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
-    /** 免登录白名单：前缀匹配 */
-    private static final List<String> WHITE_LIST = List.of("/auth/");
+    /**
+     * 免登录白名单：前缀匹配。
+     * /order/pay/notify 是支付平台外部发起的回调，平台不会持有本系统的 token，
+     * 放行后由订单服务自己验签——白名单只免网关这一层，不免认证本身。
+     */
+    private static final List<String> WHITE_LIST = List.of("/auth/", "/order/pay/notify");
 
     /** 透传给下游的身份头：下游服务只信网关，绝不信任客户端自传的用户 ID */
     private static final String HEADER_USER_ID = "X-User-Id";

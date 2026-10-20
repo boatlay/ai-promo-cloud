@@ -13,9 +13,15 @@
 
     <artifactId>promo-api-order</artifactId>
 
-    <description>订单服务的 Feign 客户端及 DTO/VO</description>
+    <description>订单服务的 Feign 客户端、DTO/VO 与秒杀下单消息契约</description>
 
     <dependencies>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- 统一返回结果，Feign 接口的响应体 -->
         <dependency>
             <groupId>com.boatlay</groupId>

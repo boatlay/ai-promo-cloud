@@ -1,3 +1,9 @@
 NACOS_ADDR: <你的Nacos地址>:8848
+NACOS_NAMESPACE: <你的Nacos命名空间ID>
 DB_HOST: <你的MySQL地址>
 DB_PASSWORD: <你的密码>
+REDIS_HOST: <你的Redis地址>
+# 权限缓存由 sys 写入，读方须与写方同库，改动前先确认 sys 用的库号
+REDIS_DATABASE: 0
+# 支付回调验签密钥，不填则用 application.yml 的沙箱默认值；改了要同步用新密钥生成签名
+PAY_NOTIFY_SECRET: <你的回调验签密钥>
