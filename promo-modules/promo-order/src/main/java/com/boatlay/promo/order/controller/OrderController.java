@@ -10,6 +10,8 @@ import com.boatlay.promo.order.dto.OrderCancelRequest;
 import com.boatlay.promo.order.dto.OrderCreateRequest;
 import com.boatlay.promo.order.dto.OrderDetailVO;
 import com.boatlay.promo.order.dto.OrderPageQuery;
+import com.boatlay.promo.order.dto.OrderPayRequest;
+import com.boatlay.promo.order.dto.OrderPayVO;
 import com.boatlay.promo.order.dto.OrderVO;
 import com.boatlay.promo.order.dto.PayNotifyRequest;
 import com.boatlay.promo.order.service.OrderService;
@@ -148,6 +150,22 @@ public class OrderController {
         requireIdentity(userId, tenantId);
         orderService.receive(id, userId, tenantId);
         return Result.ok();
+    }
+
+    /**
+     * 发起支付：买家对自己的待支付订单唤起沙箱收银台，返回可直接提交给回调的报文。
+     * 不挂权限码——这是买家的动作，挂商家权限码会把买家挡在外面，与"我的订单"同一口径。
+     * 200    成功，data 为收银台报文（含交易号与签名）
+     * 400    订单不存在或不是本人订单、非待支付状态、支付方式非法
+     * 401    缺少身份信息 Header
+     */
+    @PostMapping("/orders/{id}/pay")
+    public Result<OrderPayVO> pay(@RequestHeader(value = "X-User-Id", required = false) Long userId,
+                                  @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+                                  @PathVariable Long id,
+                                  @Valid @RequestBody OrderPayRequest request) {
+        requireIdentity(userId, tenantId);
+        return Result.ok(orderService.payStart(id, userId, request));
     }
 
     /**
