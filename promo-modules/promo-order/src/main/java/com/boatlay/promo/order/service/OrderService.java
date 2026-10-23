@@ -24,6 +24,8 @@ import com.boatlay.promo.order.dto.OrderDetailVO;
 import com.boatlay.promo.order.dto.OrderItemRequest;
 import com.boatlay.promo.order.dto.OrderItemVO;
 import com.boatlay.promo.order.dto.OrderPageQuery;
+import com.boatlay.promo.order.dto.OrderPayRequest;
+import com.boatlay.promo.order.dto.OrderPayVO;
 import com.boatlay.promo.order.dto.OrderStatusLogVO;
 import com.boatlay.promo.order.dto.OrderVO;
 import com.boatlay.promo.order.dto.PayNotifyRequest;
@@ -82,6 +84,9 @@ public class OrderService {
 
     /** 订单号日期段，前缀 OD 便于人工识别与对账排查 */
     private static final DateTimeFormatter ORDER_NO_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+    /** 沙箱交易号前缀，与订单号同样带日期段，日志里两串号不至于混淆 */
+    private static final String PAY_NO_PREFIX = "PAY";
 
     /** 分页每页上限，与商品、系统模块同一约定，防止前端传个 pageSize=100000 拖垮服务 */
     private static final int MAX_PAGE_SIZE = 100;
@@ -606,6 +611,43 @@ public class OrderService {
         });
 
         log.info("确认收货 orderId={} userId={}", orderId, userId);
+    }
+
+    /**
+     * 发起支付（沙箱收银台）：校订单归属与状态 → 签一个交易号 → 组出回调要用的报文原样返回。
+     *
+     * <p>本方法全程只读，一行不写：订单状态推进是回调的职责，收银台点一次就改一次状态，
+     * 等于把"发起支付"做成了"支付成功"。状态轨迹同理不记，未支付期间的反复进出不是流转。
+     *
+     * <p>交易号只签发、不回写订单行。一旦提前占住 out_trade_no，回调那步"交易号是否已结过单"
+     * 的查重会撞上本订单自己那一行，首次通知被当成重复通知静默吞掉，这一单反而永远结不掉。
+     * 每发起一次就新签一个号也带来一个后果：同一订单手里可能同时握着好几个有效交易号，
+     * 但回调有 status = 0 守卫，只有第一个到达的那笔能落地，其余一律按重复通知应答。
+     */
+    public OrderPayVO payStart(Long orderId, Long userId, OrderPayRequest request) {
+        Order order = orderMapper.selectById(orderId);
+        if (order == null || !userId.equals(order.getBuyerId())) {
+            // "没这一单"与"不是你的单"回同一个文案：分开报就成了探测订单号是否存在的探针
+            throw new BizException(Code.PARAM_INVALID, "订单不存在");
+        }
+        if (order.getStatus() != STATUS_UNPAID) {
+            throw new BizException(Code.PARAM_INVALID, "仅待支付订单可以发起支付");
+        }
+
+        String outTradeNo = PAY_NO_PREFIX + LocalDateTime.now().format(ORDER_NO_DATE) + IdWorker.getId();
+        OrderPayVO vo = new OrderPayVO();
+        vo.setOrderId(order.getId());
+        vo.setOrderNo(order.getOrderNo());
+        vo.setOutTradeNo(outTradeNo);
+        vo.setPayType(request.getPayType());
+        // 金额取订单应付，不接受前端传值；交易号与金额一起进签，改动任一字段都过不了验签
+        vo.setAmount(order.getPayAmount());
+        vo.setSign(paySignVerifier.sign(order.getOrderNo(), outTradeNo,
+                request.getPayType(), order.getPayAmount()));
+
+        log.info("发起支付 orderId={} orderNo={} userId={} outTradeNo={} payType={} amount={}",
+                orderId, order.getOrderNo(), userId, outTradeNo, request.getPayType(), order.getPayAmount());
+        return vo;
     }
 
     /**
