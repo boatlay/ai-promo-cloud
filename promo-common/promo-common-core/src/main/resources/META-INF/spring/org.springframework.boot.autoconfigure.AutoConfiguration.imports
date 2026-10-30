@@ -1,1 +1,2 @@
 com.boatlay.promo.common.core.config.CommonCoreAutoConfiguration
+com.boatlay.promo.common.core.config.JacksonConfig

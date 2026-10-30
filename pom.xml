@@ -44,10 +44,9 @@
         <!-- JWT 签发与解析 -->
         <jjwt.version>0.12.5</jjwt.version>
 
-        <!-- AI 层：LangChain4j 为纯 Java 库，与 Spring Boot 版本无耦合；
+        <!-- AI 层统一采用 Spring AI Alibaba，不再引入 LangChain4j；
              spring-ai-alibaba 1.0.0-M2.1 编译基线为 Boot 3.3.x，3.2.5 下若启动冲突，
              改用 SCA BOM 已管理的 spring-cloud-starter-alibaba-ai 2023.0.1.0 -->
-        <langchain4j.version>0.30.0</langchain4j.version>
         <spring-ai-alibaba.version>1.0.0-M2.1</spring-ai-alibaba.version>
         <!-- Spring AI 里程碑版本（仅发布在 repo.spring.io/milestone，见下方 <repositories>）。
              必须显式锁定：SCA BOM 会把 spring-ai-core 压成 0.8.1，
@@ -174,15 +173,6 @@
 
             <!-- ================= AI 营销副驾驶（Agent）================= -->
 
-            <!-- LangChain4j：Agent 多步推理、Function Calling -->
-            <dependency>
-                <groupId>dev.langchain4j</groupId>
-                <artifactId>langchain4j-bom</artifactId>
-                <version>${langchain4j.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
             <!-- Spring AI Alibaba：版本兼容性说明见 properties 中的注释 -->
             <dependency>
                 <groupId>com.alibaba.cloud.ai</groupId>
@@ -223,6 +213,11 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>promo-api-sys</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>promo-api-marketing</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

@@ -26,6 +26,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /**
  * 秒杀活动接口：路径以 /marketing 开头，与网关路由前缀保持一致。
  * 身份由网关解析 token 后经 X-User-Id / X-Tenant-Id 透传，本服务只信 Header。
@@ -81,6 +83,20 @@ public class SeckillActivityController {
                                             @PathVariable Long id) {
         requireTenant(tenantId);
         return Result.ok(activityService.detail(id, tenantId));
+    }
+
+    /**
+     * 买家会场：当前正在开抢且仍有额度的活动，按开抢时间正序。
+     * 不挂权限注解——买家登录即可浏览，数据范围由网关注入的租户隔离；
+     * 余量已逐条回填，售罄的不会出现在结果里。
+     * 200    成功，data 为活动数组，空数组表示当前没有场次
+     * 401    缺少身份信息 Header
+     */
+    @GetMapping("/activities/on-sale")
+    public Result<List<SeckillActivityVO>> onSale(
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
+        requireTenant(tenantId);
+        return Result.ok(activityService.listOnSale(tenantId));
     }
 
     /**

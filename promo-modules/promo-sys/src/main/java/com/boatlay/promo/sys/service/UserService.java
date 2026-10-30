@@ -204,13 +204,17 @@ public class UserService implements PermChecker {
         return menuService.assembleTree(loadUserMenus(userId));
     }
 
-    /** 查询用户权限标识集合：取自其菜单的 perms 去重，供前端按钮级控制。 */
+    /**
+     * 查询用户权限标识集合，供前端按钮级控制。
+     *
+     * <p>与接口鉴权、内部权限接口同一口径：走缓存、超管返回哨兵集合。
+     * 只从菜单授权里捞 perms 看着更"准"，实则与鉴权脱节——鉴权侧对超管是哨兵短路，
+     * 一旦新加的菜单忘了补授权，就会出现接口能调、页面上的按钮却全被藏起来。
+     * 排序是为了让前端拿到的数组稳定，缓存未命中回源时集合本身无序。
+     */
     public List<String> listUserPerms(Long userId) {
-        return loadUserMenus(userId).stream()
-                .map(Menu::getPerms)
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .toList();
+        requireUser(userId);
+        return resolvePerms(userId).stream().sorted().toList();
     }
 
     /**

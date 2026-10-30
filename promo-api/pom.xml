@@ -19,6 +19,7 @@
         <module>promo-api-goods</module>
         <module>promo-api-order</module>
         <module>promo-api-sys</module>
+        <module>promo-api-marketing</module>
     </modules>
     <build>
         <plugins>

@@ -1,6 +1,7 @@
 package com.boatlay.promo.auth.controller;
 
 import com.boatlay.promo.auth.dto.LoginRequest;
+import com.boatlay.promo.auth.dto.LoginVO;
 import com.boatlay.promo.auth.dto.RegisterRequest;
 import com.boatlay.promo.auth.service.AuthService;
 import com.boatlay.promo.common.core.result.Result;
@@ -27,12 +28,12 @@ public class AuthController {
     private final AuthService authService;
 
     /**
-     * 登录：校验用户名密码，成功返回 JWT。
-     * 200    成功，data 为 token 字符串
+     * 登录：校验用户名密码，成功返回访问凭证与当前身份。
+     * 200    成功，data 为 { token, userId, username, nickname, tenantId }
      * 401    账号或密码错误
      */
     @PostMapping("/login")
-    public Result<String> login(@Valid @RequestBody LoginRequest request) {
+    public Result<LoginVO> login(@Valid @RequestBody LoginRequest request) {
         return Result.ok(authService.login(request));
     }
 

@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [ develop, main ]
+  pull_request:
+    branches: [ develop, main ]
+
+jobs:
+  ai-baseline:
+    name: 构建并验证 promo-ai（AI 基线回归）
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # -am 连带构建 promo-ai 依赖的内部 SNAPSHOT 模块（promo-common-core 等），
+      # 单模块跑 test 会因缺依赖解析失败；这是本仓库多模块构建的已知坑。
+      # 该步骤会加载 promo-ai 的 Spring 上下文，若 spring-ai-alibaba M6.1 与
+      # Boot 3.2.5 出现运行期不兼容，CI 会在此失败——正是我们要的回归防线。
+      - name: 编译并运行 promo-ai 测试
+        run: mvn -B -pl promo-modules/promo-ai -am test

@@ -3,6 +3,8 @@ package com.boatlay.promo.common.core.exception;
 import com.boatlay.promo.common.core.result.Code;
 import com.boatlay.promo.common.core.result.Result;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -11,12 +13,14 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.NoHandlerFoundException;
 
 /**
  * 全局异常处理器。
  *
  * <p>职责：把 Controller 抛出的异常统一翻译为 {@link Result} 响应，
- * 保证任何接口的返回结构一致；HTTP 状态码仍由 Spring 默认处理（异常映射返回 200）。
+ * 保证任何接口的返回结构一致；业务异常仍以 HTTP 200 返回，由 {@code code} 表达结果，
+ * 只有"路由不存在"这类框架级错误保留 404，便于调用方区分地址错误与服务故障。
  */
 @Slf4j
 @RestControllerAdvice
@@ -65,6 +69,17 @@ public class GlobalExceptionHandler {
     public Result<Void> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException e) {
         log.warn("上传文件超限: size={}", e.getMaxUploadSize());
         return Result.fail(Code.PARAM_INVALID.getCode(), "上传文件超过大小限制");
+    }
+
+    /**
+     * 路由不存在：DispatcherServlet 未匹配到任何 Handler 时抛出。
+     * 不单独接住会落入 Exception 兜底被翻译成 500，把"路径写错"这个真实原因藏起来；
+     * 这里保留 404 语义，让调用方一眼看出是地址问题而非服务故障。
+     */
+    @ExceptionHandler(NoHandlerFoundException.class)
+    public ResponseEntity<Result<Void>> handleNoHandlerFound(NoHandlerFoundException e) {
+        log.warn("接口不存在: {} {}", e.getHttpMethod(), e.getRequestURL());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Result.fail(Code.NOT_FOUND));
     }
 
     /** 业务异常：返回业务码与提示，属预期流程，只记 warn 不记 error */

@@ -10,6 +10,8 @@ import com.boatlay.promo.api.goods.GoodsStockClient;
 import com.boatlay.promo.api.goods.dto.SkuQuantityItem;
 import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
 import com.boatlay.promo.api.goods.dto.StockChangeRequest;
+import com.boatlay.promo.api.order.dto.ActivityOrderStatsVO;
+import com.boatlay.promo.api.order.dto.OrderBriefVO;
 import com.boatlay.promo.api.order.dto.SeckillOrderMessage;
 import com.boatlay.promo.api.order.dto.SeckillOrderResultMessage;
 import com.boatlay.promo.api.order.dto.SeckillOrderTimeoutMessage;
@@ -47,6 +49,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.beans.BeanUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -81,6 +84,9 @@ public class OrderService {
 
     /** 已取消 */
     private static final int STATUS_CANCELLED = 4;
+
+    /** 已退款：资金已退回，不计入成交额，但活动统计要与取消分开数 */
+    private static final int STATUS_REFUNDED = 5;
 
     /** 订单号日期段，前缀 OD 便于人工识别与对账排查 */
     private static final DateTimeFormatter ORDER_NO_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
@@ -464,6 +470,114 @@ public class OrderService {
     private OrderStatusLogVO toStatusLogVO(OrderStatusLog statusLog) {
         OrderStatusLogVO vo = new OrderStatusLogVO();
         BeanUtils.copyProperties(statusLog, vo);
+        return vo;
+    }
+
+    /**
+     * 订单简报（内部只读，供 AI 服务答疑）：按订单号 + 租户 + 买家定位，返回状态与关键时间点。
+     *
+     * <p>三个条件一起下推：只按订单号查出来再在内存里比对，等于先把别人的单读进内存才做判断；
+     * 本接口对外是买家自助问答，不校验买家就等于同店铺任何账号都能查别人的单。
+     * 不属于该租户或不是本人订单，应答与不存在一致，避免订单号被当成探测探针。
+     */
+    public OrderBriefVO briefByOrderNo(String orderNo, String tenantId, Long buyerId) {
+        List<Order> matches = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .eq(Order::getOrderNo, orderNo)
+                .eq(Order::getTenantId, tenantId)
+                .eq(Order::getBuyerId, buyerId));
+        Order order = matches.isEmpty() ? null : matches.get(0);
+        if (order == null) {
+            throw new BizException(Code.PARAM_INVALID, "订单不存在");
+        }
+        OrderBriefVO vo = new OrderBriefVO();
+        BeanUtils.copyProperties(order, vo);
+        vo.setStatusText(statusText(order.getStatus()));
+        return vo;
+    }
+
+    /** 状态编码到可读文案的映射只留这一处，AI 与前端共用同一口径 */
+    private String statusText(Integer status) {
+        if (status == null) {
+            return "未知";
+        }
+        return switch (status) {
+            case STATUS_UNPAID -> "待支付";
+            case STATUS_PAID -> "已支付";
+            case STATUS_SHIPPED -> "已发货";
+            case STATUS_FINISHED -> "已完成";
+            case STATUS_CANCELLED -> "已取消";
+            case STATUS_REFUNDED -> "已退款";
+            default -> "未知";
+        };
+    }
+
+    /**
+     * 活动维度的订单统计（内部只读，供 AI 服务做活动复盘）：按租户 + 活动聚合成交与弃单。
+     *
+     * <p>只取统计需要的列：复盘不看收货信息，没必要把敏感字段一并读出来。成交口径取
+     * 已支付/已发货/已完成三类，退款单单列，否则"成交额"会把退回去的钱也算成业绩。
+     *
+     * <p>没有订单时返回全零而不报错：活动 ID 写错与真没成交在订单侧看起来一样，
+     * 活动归属由营销侧的活动概况接口把关，不在这里凭订单数反推活动是否存在。
+     */
+    public ActivityOrderStatsVO activityStats(Long activityId, String tenantId) {
+        List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .select(Order::getId, Order::getBuyerId, Order::getStatus, Order::getPayAmount, Order::getPaidAt)
+                .eq(Order::getTenantId, tenantId)
+                .eq(Order::getActivityId, activityId));
+
+        int unpaid = 0;
+        int paid = 0;
+        int cancelled = 0;
+        int refunded = 0;
+        BigDecimal gmv = BigDecimal.ZERO;
+        Set<Long> buyers = new LinkedHashSet<>();
+        LocalDateTime firstPaidAt = null;
+        LocalDateTime lastPaidAt = null;
+        for (Order order : orders) {
+            Integer status = order.getStatus();
+            if (status == null) {
+                continue;
+            }
+            switch (status) {
+                case STATUS_UNPAID -> unpaid++;
+                case STATUS_PAID, STATUS_SHIPPED, STATUS_FINISHED -> {
+                    paid++;
+                    gmv = gmv.add(order.getPayAmount() == null ? BigDecimal.ZERO : order.getPayAmount());
+                    if (order.getBuyerId() != null) {
+                        buyers.add(order.getBuyerId());
+                    }
+                    if (order.getPaidAt() != null) {
+                        if (firstPaidAt == null || order.getPaidAt().isBefore(firstPaidAt)) {
+                            firstPaidAt = order.getPaidAt();
+                        }
+                        if (lastPaidAt == null || order.getPaidAt().isAfter(lastPaidAt)) {
+                            lastPaidAt = order.getPaidAt();
+                        }
+                    }
+                }
+                case STATUS_CANCELLED -> cancelled++;
+                case STATUS_REFUNDED -> refunded++;
+                default -> {
+                    // 未知状态不计入任一分类，只计入下单总数，避免口径静默漂移
+                }
+            }
+        }
+
+        ActivityOrderStatsVO vo = new ActivityOrderStatsVO();
+        vo.setActivityId(activityId);
+        vo.setOrderCount(orders.size());
+        vo.setUnpaidCount(unpaid);
+        vo.setPaidCount(paid);
+        vo.setCancelledCount(cancelled);
+        vo.setRefundedCount(refunded);
+        vo.setBuyerCount(buyers.size());
+        vo.setGmv(gmv);
+        vo.setAvgPayAmount(paid == 0
+                ? null
+                : gmv.divide(BigDecimal.valueOf(paid), 2, RoundingMode.HALF_UP));
+        vo.setFirstPaidAt(firstPaidAt);
+        vo.setLastPaidAt(lastPaidAt);
         return vo;
     }
 

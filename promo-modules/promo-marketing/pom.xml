@@ -50,6 +50,11 @@
             <groupId>com.boatlay</groupId>
             <artifactId>promo-api-order</artifactId>
         </dependency>
+        <!-- 内部只读接口的出参 VO 与本服务实现共用一份契约，消费方是 AI 服务 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-marketing</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
