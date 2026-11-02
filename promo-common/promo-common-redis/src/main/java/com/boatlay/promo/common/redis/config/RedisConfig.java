@@ -1,5 +1,7 @@
 package com.boatlay.promo.common.redis.config;
 
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
@@ -34,7 +36,12 @@ public class RedisConfig {
         template.setConnectionFactory(factory);
 
         StringRedisSerializer stringSerializer = new StringRedisSerializer();
-        GenericJackson2JsonRedisSerializer jsonSerializer = new GenericJackson2JsonRedisSerializer();
+        // 默认 Mapper 不带 JSR-310 模块，值里只要有一个 LocalDateTime 就写不出 JSON，抛的是
+        // SerializationException 而非 DataAccessException，调用方按"写缓存失败就回滚"的兜底拦不住。
+        // 时间统一成 ISO-8601 字符串：键值在 Redis CLI 里可读，回读由 JavaTimeModule 解析。
+        GenericJackson2JsonRedisSerializer jsonSerializer = new GenericJackson2JsonRedisSerializer()
+                .configure(mapper -> mapper.registerModule(new JavaTimeModule())
+                        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS));
 
         // key / hashKey：String，CLI 直接可读，如 promo:goods:1001
         template.setKeySerializer(stringSerializer);

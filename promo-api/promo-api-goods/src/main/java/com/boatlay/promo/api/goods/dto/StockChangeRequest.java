@@ -23,4 +23,10 @@ public class StockChangeRequest {
     @NotEmpty(message = "库存变更明细不能为空")
     @Size(max = 50, message = "单次库存变更不能超过50条")
     private List<@Valid SkuQuantityItem> items;
+
+    /**
+     * 圈量业务号：营销侧传活动 ID，商品侧据此建台账做幂等。
+     * 只有圈量与释放需要，下单扣减、取消回补与名额回补不传。
+     */
+    private Long bizId;
 }

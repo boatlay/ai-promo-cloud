@@ -40,6 +40,15 @@ public class SeckillGrabService {
     /** 活动状态：进行中 */
     private static final int STATUS_RUNNING = 1;
 
+    /** 活动状态：待圈量（创建中），对外不可抢 */
+    private static final int STATUS_INIT = 0;
+
+    /** 活动状态：已结束 */
+    private static final int STATUS_FINISHED = 2;
+
+    /** 活动状态：已取消 */
+    private static final int STATUS_CANCELLED = 3;
+
     /** 脚本返回：额度键不存在，含未预热与活动刚被结束 */
     private static final int RET_STOCK_MISSING = -1;
 
@@ -158,7 +167,7 @@ public class SeckillGrabService {
             throw new BizException(Code.PARAM_INVALID, "秒杀活动不存在");
         }
         if (activity.getStatus() == null || activity.getStatus() != STATUS_RUNNING) {
-            throw new BizException(Code.PARAM_INVALID, "活动已结束");
+            throw new BizException(Code.PARAM_INVALID, notRunningTip(activity.getStatus()));
         }
         LocalDateTime now = LocalDateTime.now();
         if (now.isBefore(activity.getStartAt())) {
@@ -168,6 +177,22 @@ public class SeckillGrabService {
             throw new BizException(Code.PARAM_INVALID, "活动已结束");
         }
         return activity;
+    }
+
+    /**
+     * 非进行中状态的可读提示。
+     * 全按"已结束"回会把还在创建中的活动说成结束，冲着现象排查容易被带偏。
+     */
+    private String notRunningTip(Integer status) {
+        if (status == null) {
+            return "活动不可抢购";
+        }
+        return switch (status) {
+            case STATUS_INIT -> "活动创建中，暂不可抢购";
+            case STATUS_FINISHED -> "活动已结束";
+            case STATUS_CANCELLED -> "活动已取消";
+            default -> "活动不可抢购";
+        };
     }
 
     private void requireSameTenant(Long activityId, String tenantId) {

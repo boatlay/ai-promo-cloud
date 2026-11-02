@@ -7,6 +7,8 @@ import com.boatlay.promo.sys.dto.UserCreateRequest;
 import com.boatlay.promo.sys.dto.UserPageQuery;
 import com.boatlay.promo.sys.dto.UserUpdateRequest;
 import com.boatlay.promo.sys.dto.UserVO;
+import com.boatlay.promo.common.core.exception.BizException;
+import com.boatlay.promo.common.core.result.Code;
 import com.boatlay.promo.common.security.perm.RequiresPerms;
 import com.boatlay.promo.sys.service.UserService;
 import com.boatlay.promo.common.core.result.PageResult;
@@ -21,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -130,5 +133,41 @@ public class UserController {
     @GetMapping("/users/{id}/perms")
     public Result<List<String>> listPerms(@PathVariable Long id) {
         return Result.ok(userService.listUserPerms(id));
+    }
+
+    /**
+     * 当前登录人的菜单树：前端据此渲染侧边栏，身份取网关注入的 X-User-Id。
+     * 与 /users/{id}/menus 的区别是不挂权限码——登录即可查自己，也不存在查别人的入口。
+     * 路径中的字面量段 me 优先于上方的 {id} 段匹配，两者互不影响。
+     * 200    成功，data 为树形数组
+     * 401    缺少身份信息 Header
+     */
+    @GetMapping("/users/me/menus")
+    public Result<List<MenuTreeNodeVO>> myMenus(
+            @RequestHeader(value = "X-User-Id", required = false) Long userId) {
+        return Result.ok(userService.listUserMenus(requireUserId(userId)));
+    }
+
+    /**
+     * 当前登录人的权限标识集合：前端据此做按钮级控制，身份取网关注入的 X-User-Id。
+     * 与接口鉴权同一口径，超管直接给哨兵 ["*"]，前端见到它即全部放行。
+     * 200    成功，data 为权限标识数组
+     * 401    缺少身份信息 Header
+     */
+    @GetMapping("/users/me/perms")
+    public Result<List<String>> myPerms(
+            @RequestHeader(value = "X-User-Id", required = false) Long userId) {
+        return Result.ok(userService.listUserPerms(requireUserId(userId)));
+    }
+
+    /**
+     * Header 设为非必填再自行校验：框架缺头异常不在全局处理器覆盖范围内，
+     * 直接抛会掉进 500 兜底，把“没带身份”这个真实原因掩蔽掉。
+     */
+    private Long requireUserId(Long userId) {
+        if (userId == null) {
+            throw new BizException(Code.UNAUTHORIZED, "缺少身份信息 Header，请经网关访问");
+        }
+        return userId;
     }
 }

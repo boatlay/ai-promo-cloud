@@ -2,6 +2,7 @@ package com.boatlay.promo.auth.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.boatlay.promo.auth.dto.LoginRequest;
+import com.boatlay.promo.auth.dto.LoginVO;
 import com.boatlay.promo.auth.dto.RegisterRequest;
 import com.boatlay.promo.auth.entity.SysUser;
 import com.boatlay.promo.auth.mapper.UserMapper;
@@ -35,7 +36,7 @@ public class AuthService {
     /** BCrypt 每次加盐哈希，同类密文必不相同，比对靠算法不靠字符串相等 */
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public String login(LoginRequest request) {
+    public LoginVO login(LoginRequest request) {
         SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, request.getUsername()));
 
@@ -51,7 +52,14 @@ public class AuthService {
         String token = jwtUtil.generate(String.valueOf(user.getId()), user.getTenantId());
 
         log.info("登录成功 userId={} tenantId={}", user.getId(), user.getTenantId());
-        return token;
+
+        LoginVO vo = new LoginVO();
+        vo.setToken(token);
+        vo.setUserId(user.getId());
+        vo.setUsername(user.getUsername());
+        vo.setNickname(user.getNickname());
+        vo.setTenantId(user.getTenantId());
+        return vo;
     }
 
     /**

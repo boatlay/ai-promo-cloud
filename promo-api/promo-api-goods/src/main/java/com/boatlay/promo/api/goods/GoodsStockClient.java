@@ -58,4 +58,13 @@ public interface GoodsStockClient {
      */
     @PostMapping("/skus/stock-unlock")
     Result<Void> unlock(@RequestBody StockChangeRequest request);
+
+    /**
+     * 按业务号释放整场活动的圈量：活动结束、取消、创建失败或崩溃清理都走这里。
+     * 与 unlock 的分工是幂等——商品侧按 (bizId, skuId) 认账，已释放直接返回，
+     * 定时任务、重试与人工补偿重复调用都不会把库存加两次；unlock 按数量回补，只给单个名额。
+     * 400 表示 SKU 不存在、跨租户或缺少业务号。
+     */
+    @PostMapping("/skus/stock-release")
+    Result<Void> release(@RequestBody StockChangeRequest request);
 }

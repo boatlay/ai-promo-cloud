@@ -74,6 +74,18 @@ public class InternalStockController {
     }
 
     /**
+     * 释放圈量：活动结束、取消或创建失败时按业务号把额度还给商品，重复调用不会重复加库存。
+     * 与 stock-unlock 的区别在幂等：unlock 按数量回补、给单个名额用；release 按 bizId 认账、给整场额度用。
+     * 200    成功（含已释放、无台账的历史活动）
+     * 400    参数非法、缺少圈量业务号或 SKU 不存在
+     */
+    @PostMapping("/skus/stock-release")
+    public Result<Void> release(@Valid @RequestBody StockChangeRequest request) {
+        spuService.releaseStock(request);
+        return Result.ok();
+    }
+
+    /**
      * SKU 只读快照：营销服务建秒杀活动前校验商品、取原价。
      * 200    成功，data 为 SKU 快照（quantity 恒为 0）
      * 400    SKU 不存在、跨租户或商品不在售

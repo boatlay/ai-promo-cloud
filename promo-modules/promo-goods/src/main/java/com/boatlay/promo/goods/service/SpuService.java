@@ -22,9 +22,11 @@ import com.boatlay.promo.goods.dto.SpuUpdateRequest;
 import com.boatlay.promo.goods.dto.SpuVO;
 import com.boatlay.promo.goods.entity.Sku;
 import com.boatlay.promo.goods.entity.Spu;
+import com.boatlay.promo.goods.entity.StockLockRecord;
 import com.boatlay.promo.goods.mapper.CategoryMapper;
 import com.boatlay.promo.goods.mapper.SkuMapper;
 import com.boatlay.promo.goods.mapper.SpuMapper;
+import com.boatlay.promo.goods.mapper.StockLockRecordMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -57,11 +59,19 @@ public class SpuService {
     /** 多租户注册流程未开放，当前仅存在默认租户，与系统服务同一取值 */
     private static final String DEFAULT_TENANT_ID = "tenant_default";
 
+    /** 圈量台账状态：已圈量（库存已从货架划走，活动期内对外的是 Redis 里那份额度） */
+    private static final int LOCK_STATUS_LOCKED = 1;
+
+    /** 圈量台账状态：已释放（额度过回货架，或本来就未曾圈成） */
+    private static final int LOCK_STATUS_RELEASED = 2;
+
     private final SpuMapper spuMapper;
 
     private final SkuMapper skuMapper;
 
     private final CategoryMapper categoryMapper;
+
+    private final StockLockRecordMapper lockRecordMapper;
 
     /**
      * 新增商品：SPU 与 SKU 同事务落库，任一步失败整体回滚。
@@ -213,13 +223,71 @@ public class SpuService {
     /**
      * 活动圈量：把限量活动的库存从商品里划走，只减库存不计销量。
      * 秒杀额度不是真实成交，计进销量会让商品页销量虚高，活动结束时也无从冲销。
+     *
+     * <p>按 (bizId, skuId) 幂等：先落台账再扣库存，两者同一事务，所以“有台账”就等于“扣过”。
+     * 重复请求（重试、崩溃后的补偿重放）命中台账直接返回，不会把同一场活动圈两次。
      */
     @Transactional
     public void lockStock(StockChangeRequest request) {
+        Long bizId = requireBizId(request);
+        Long skuId = requireSingleSkuId(request);
+        Long locked = lockRecordMapper.selectCount(lockRecordQuery(bizId, skuId));
+        if (locked != null && locked > 0) {
+            log.info("圈量请求重复，已按幂等返回 bizId={} skuId={}", bizId, skuId);
+            return;
+        }
+
+        StockLockRecord record = new StockLockRecord();
+        record.setTenantId(request.getTenantId());
+        record.setSkuId(skuId);
+        record.setBizId(bizId);
+        record.setQuantity(request.getItems().get(0).getQuantity());
+        record.setStatus(LOCK_STATUS_LOCKED);
+        // 并发重放会撞 uk_biz_sku：异常把整事务滚掉，库存一笔不动，重试时命中上面的幂等分支
+        lockRecordMapper.insert(record);
+
         changeStock(request, StockOp.LOCK);
     }
 
-    /** 活动结束或取消：把未售完的圈量额度逐条还给商品，同样不动销量。 */
+    /**
+     * 活动结束或创建失败：把额度还给商品，同样不动销量。
+     *
+     * <p>按 bizId 幂等：台账已释放直接返回，重复调用不会把库存加两次。
+     * 台账不存在说明活动建于本表上线之前（或调用方未传业务号），仍按数量还回去并记 warn——
+     * 宁可在日志里多一条可疑记录，也不能让这部分库存永远挂在活动外面。
+     */
+    @Transactional
+    public void releaseStock(StockChangeRequest request) {
+        Long bizId = requireBizId(request);
+        Long skuId = requireSingleSkuId(request);
+        StockLockRecord record = lockRecordMapper.selectOne(lockRecordQuery(bizId, skuId));
+        if (record != null && record.getStatus() != null && record.getStatus() == LOCK_STATUS_RELEASED) {
+            log.info("圈量已释放过，按幂等返回 bizId={} skuId={}", bizId, skuId);
+            return;
+        }
+
+        if (record == null) {
+            log.warn("未找到圈量台账，按请求数量直接回补 bizId={} skuId={}", bizId, skuId);
+        } else {
+            int rows = lockRecordMapper.update(null, new LambdaUpdateWrapper<StockLockRecord>()
+                    .eq(StockLockRecord::getId, record.getId())
+                    .eq(StockLockRecord::getStatus, LOCK_STATUS_LOCKED)
+                    .set(StockLockRecord::getStatus, LOCK_STATUS_RELEASED));
+            if (rows == 0) {
+                // 另一路刚把台账推到已释放，它也会加库存，这里不再重复
+                log.info("圈量释放已被并发完成 bizId={} skuId={}", bizId, skuId);
+                return;
+            }
+        }
+
+        changeStock(request, StockOp.UNLOCK);
+    }
+
+    /**
+     * 把单个名额还回货架，不动销量也不动台账。
+     * 活动已结束、额度键已被摘走时，取消的秒杀单名额走这里——那份量当初是从货架上圈走的，
+     * 活动散了再没有下一场来接，不还回去就是永久少卖一件。
+     */
     @Transactional
     public void unlockStock(StockChangeRequest request) {
         changeStock(request, StockOp.UNLOCK);
@@ -305,6 +373,29 @@ public class SpuService {
         log.info("库存变更 tenantId={} op={} skuCount={} spuCount={}",
                 request.getTenantId(), op.label, items.size(), spuIds.size());
         return snapshots;
+    }
+
+    /** 圈量与释放必须能对回一场活动，缺了业务号就建不了台账，也无从判重 */
+    private Long requireBizId(StockChangeRequest request) {
+        if (request.getBizId() == null) {
+            throw new BizException(Code.PARAM_INVALID, "缺少圈量业务号");
+        }
+        return request.getBizId();
+    }
+
+    /** 台账粒度是一场活动一个 SKU：明细里混多个 SKU 就分不清该给哪一行记账 */
+    private Long requireSingleSkuId(StockChangeRequest request) {
+        if (request.getItems() == null || request.getItems().size() != 1
+                || request.getItems().get(0).getSkuId() == null) {
+            throw new BizException(Code.PARAM_INVALID, "圈量与释放一次只能针对一个 SKU");
+        }
+        return request.getItems().get(0).getSkuId();
+    }
+
+    private LambdaQueryWrapper<StockLockRecord> lockRecordQuery(Long bizId, Long skuId) {
+        return new LambdaQueryWrapper<StockLockRecord>()
+                .eq(StockLockRecord::getBizId, bizId)
+                .eq(StockLockRecord::getSkuId, skuId);
     }
 
     /**

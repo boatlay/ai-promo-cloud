@@ -50,8 +50,9 @@ public class SeckillActivityVO {
     private Integer totalStock;
 
     /**
-     * 当前剩余额度，只在详情回填：列表页逐行读 Redis 会把一次分页打成 N 次往返，
-     * 列表要看的只是排期与状态，余量进详情页再看。
+     * 当前剩余额度：详情与买家会场回填，商家分页列表留空。
+     * 商家列表逐行读 Redis 会把一次分页打成 N 次往返，那一页要看的只是排期与状态；
+     * 会场卡片要显示"还剩几件"，且只有会场一个调用方，逐条读的代价可以接受。
      */
     private Integer availableStock;
 
