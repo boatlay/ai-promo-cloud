@@ -5,6 +5,7 @@ import com.boatlay.promo.auth.dto.LoginRequest;
 import com.boatlay.promo.auth.dto.LoginVO;
 import com.boatlay.promo.auth.dto.RegisterRequest;
 import com.boatlay.promo.auth.entity.SysUser;
+import com.boatlay.promo.auth.mapper.RegisterRoleMapper;
 import com.boatlay.promo.auth.mapper.UserMapper;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Service;
 import io.jsonwebtoken.Claims;
 
 import java.time.LocalDateTime;
+import java.util.Set;
 
 /**
  * 登录认证：查用户 -> 比对密码 -> 签发 JWT。
@@ -28,7 +30,14 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class AuthService {
 
+    /** 自助注册允许选择的身份，其余角色一律不允许由注册接口发放 */
+    private static final String ROLE_BUYER = "BUYER";
+    private static final String ROLE_MERCHANT = "MERCHANT";
+    private static final Set<String> SELF_SERVICE_ROLES = Set.of(ROLE_BUYER, ROLE_MERCHANT);
+
     private final UserMapper userMapper;
+
+    private final RegisterRoleMapper registerRoleMapper;
 
     /** 经 JwtConfig 注入的单例，签发与解析共用 */
     private final JwtUtil jwtUtil;
@@ -82,8 +91,8 @@ public class AuthService {
         log.info("登出请求，token 靠 TTL 自然过期");
     }
 
-    /** 注册：用户名查重后落库，密码 BCrypt 哈希存储。 */
-    public void register(RegisterRequest request) {
+    /** 注册：用户名查重后落库，密码 BCrypt 哈希存储，并按所选身份绑定角色。 */
+    public Long register(RegisterRequest request) {
         Long exists = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, request.getUsername()));
         if (exists > 0) {
@@ -101,6 +110,31 @@ public class AuthService {
         user.setUpdatedAt(LocalDateTime.now());
         userMapper.insert(user);
 
+        bindSelfServiceRole(user, request.getRoleCode());
+
         log.info("注册成功 userId={} username={}", user.getId(), user.getUsername());
+        return user.getId();
+    }
+
+    /**
+     * 给新账号绑上自助身份。
+     *
+     * 白名单只有买家和商家：管理员、平台运营这类角色必须由后台分配，
+     * 不能靠注册接口的入参拿到。传了白名单外的值一律降级为买家，
+     * 而不是报错——注册成功但身份不生效比直接失败更难排查。
+     */
+    private void bindSelfServiceRole(SysUser user, String requestedRoleCode) {
+        String normalized = requestedRoleCode == null ? "" : requestedRoleCode.trim().toUpperCase();
+        String roleCode = SELF_SERVICE_ROLES.contains(normalized) ? normalized : ROLE_BUYER;
+
+        Long roleId = registerRoleMapper.findRoleId(user.getTenantId(), roleCode);
+        if (roleId == null) {
+            // 角色表没初始化或该角色被停用，此时注册仍算成功，只是不带任何权限
+            log.warn("注册绑角色失败：租户 {} 下没有启用中的角色 {}，userId={}",
+                    user.getTenantId(), roleCode, user.getId());
+            return;
+        }
+        registerRoleMapper.bindRole(user.getId(), roleId);
+        log.info("注册已绑定身份 userId={} roleCode={} roleId={}", user.getId(), roleCode, roleId);
     }
 }

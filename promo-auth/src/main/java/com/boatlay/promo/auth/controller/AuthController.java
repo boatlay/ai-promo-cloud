@@ -63,12 +63,12 @@ public class AuthController {
 
     /**
      * 注册：当前开放注册到默认租户，生产环境需加邀请码/审核。
-     * 200    成功
+     * 入参 roleCode 可选，只接受 BUYER / MERCHANT，缺省按 BUYER 绑定。
+     * 200    成功，data 为新用户 ID（雪花 ID，序列化为字符串）
      * 400    参数非法或用户名已存在
      */
     @PostMapping("/register")
-    public Result<Void> register(@Valid @RequestBody RegisterRequest request) {
-        authService.register(request);
-        return Result.ok();
+    public Result<Long> register(@Valid @RequestBody RegisterRequest request) {
+        return Result.ok(authService.register(request));
     }
 }

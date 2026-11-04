@@ -20,4 +20,11 @@ public class RegisterRequest {
 
     /** 可选，缺省时与用户名相同 */
     private String nickname;
+
+    /**
+     * 可选，自助注册时选择的身份：BUYER（买家，缺省）或 MERCHANT（商家）。
+     * 只认这两个值，其余一律按 BUYER 处理——管理员角色不允许自助获取，
+     * 否则任何人调一次注册接口就能拿到全量权限。
+     */
+    private String roleCode;
 }
