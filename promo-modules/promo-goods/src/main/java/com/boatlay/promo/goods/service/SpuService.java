@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.boatlay.promo.api.goods.dto.SkuQuantityItem;
 import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
+import com.boatlay.promo.api.goods.dto.SkuTenantVO;
 import com.boatlay.promo.api.goods.dto.StockChangeRequest;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
@@ -20,6 +21,10 @@ import com.boatlay.promo.goods.dto.SpuPageQuery;
 import com.boatlay.promo.goods.dto.SpuStatusRequest;
 import com.boatlay.promo.goods.dto.SpuUpdateRequest;
 import com.boatlay.promo.goods.dto.SpuVO;
+import com.boatlay.promo.goods.dto.StorefrontSpuDetailVO;
+import com.boatlay.promo.goods.dto.StorefrontSpuQuery;
+import com.boatlay.promo.goods.dto.StorefrontSpuVO;
+import com.boatlay.promo.goods.entity.Category;
 import com.boatlay.promo.goods.entity.Sku;
 import com.boatlay.promo.goods.entity.Spu;
 import com.boatlay.promo.goods.entity.StockLockRecord;
@@ -35,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +50,8 @@ import java.util.stream.Collectors;
 
 /**
  * 商品管理：SPU 聚合 SKU，冗余价格与库存为 SKU 汇总，列表查询免联表。
+ * 租户由控制器从网关注入的 X-Tenant-Id 传入，商家后台的每个入口都按它过滤与写入，不兜底默认租户。
+ * 类目是平台级共享的检索维度（全局一份、不属任何租户），商品只校验所选类目存在，不校验归属。
  */
 @Slf4j
 @Service
@@ -55,9 +63,6 @@ public class SpuService {
 
     /** 单商品 SKU 上限：约束一次提交的规模，也保证编码查重的 IN 查询可控 */
     private static final int MAX_SKU_SIZE = 50;
-
-    /** 多租户注册流程未开放，当前仅存在默认租户，与系统服务同一取值 */
-    private static final String DEFAULT_TENANT_ID = "tenant_default";
 
     /** 圈量台账状态：已圈量（库存已从货架划走，活动期内对外的是 Redis 里那份额度） */
     private static final int LOCK_STATUS_LOCKED = 1;
@@ -78,14 +83,14 @@ public class SpuService {
      * 冗余价格取 SKU 最低价、库存取 SKU 合计，保存后列表即可直出。
      */
     @Transactional
-    public Long create(SpuCreateRequest request) {
+    public Long create(String tenantId, SpuCreateRequest request) {
         requireCategory(request.getCategoryId());
         List<SkuItem> items = request.getSkus();
         requireSkuSize(items);
-        requireSkuCodesUnique(items, Set.of());
+        requireSkuCodesUnique(tenantId, items, Set.of());
 
         Spu spu = new Spu();
-        spu.setTenantId(DEFAULT_TENANT_ID);
+        spu.setTenantId(tenantId);
         spu.setCategoryId(request.getCategoryId());
         spu.setTitle(request.getTitle());
         spu.setSubTitle(request.getSubTitle());
@@ -98,7 +103,7 @@ public class SpuService {
         spuMapper.insert(spu);
 
         for (SkuItem item : items) {
-            skuMapper.insert(buildSku(spu.getId(), item));
+            skuMapper.insert(buildSku(tenantId, spu.getId(), item));
         }
 
         log.info("新增商品 spuId={} title={} skuCount={}", spu.getId(), spu.getTitle(), items.size());
@@ -106,14 +111,15 @@ public class SpuService {
     }
 
     /**
-     * 商品分页列表：类目 / 状态 / 标题关键字任选组合过滤，创建时间倒序。
+     * 商品分页列表：先按租户圈定范围，类目 / 状态 / 标题关键字任选组合过滤，创建时间倒序。
      * 价格库存直接读冗余列，不联查 SKU。
      */
-    public PageResult<SpuVO> page(SpuPageQuery query) {
+    public PageResult<SpuVO> page(String tenantId, SpuPageQuery query) {
         int pageNum = Math.max(query.getPageNum(), 1);
         int pageSize = Math.min(Math.max(query.getPageSize(), 1), MAX_PAGE_SIZE);
 
         LambdaQueryWrapper<Spu> wrapper = new LambdaQueryWrapper<Spu>()
+                .eq(Spu::getTenantId, tenantId)
                 .eq(query.getCategoryId() != null, Spu::getCategoryId, query.getCategoryId())
                 .eq(query.getStatus() != null, Spu::getStatus, query.getStatus())
                 .like(StringUtils.isNotBlank(query.getKeyword()),
@@ -122,16 +128,22 @@ public class SpuService {
 
         IPage<Spu> page = spuMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         List<SpuVO> records = page.getRecords().stream().map(this::toVO).toList();
+        // 类目名一次批量回填，避免在循环里逐条查库
+        Map<Long, String> categoryNames = categoryNameMap(
+                records.stream().map(SpuVO::getCategoryId).toList());
+        records.forEach(vo -> vo.setCategoryName(categoryNames.get(vo.getCategoryId())));
 
         log.info("商品分页查询 pageNum={} pageSize={} total={}", pageNum, pageSize, page.getTotal());
         return new PageResult<>(records, page.getTotal(), pageNum, pageSize);
     }
 
-    /** 商品详情：SPU 全字段与 SKU 列表聚合返回。 */
-    public SpuDetailVO detail(Long id) {
-        Spu spu = requireSpu(id);
+    /** 商品详情：SPU 全字段与 SKU 列表聚合返回，只限本租户的商品。 */
+    public SpuDetailVO detail(String tenantId, Long id) {
+        Spu spu = requireSpu(id, tenantId);
         List<SkuVO> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
                         .eq(Sku::getSpuId, id)
+                        // SKU 跟着所属 SPU 的租户走，上面那道校验过了这里就不必再叠一层
+                        .eq(Sku::getTenantId, tenantId)
                         .orderByAsc(Sku::getId))
                 .stream().map(this::toSkuVO).toList();
 
@@ -142,12 +154,68 @@ public class SpuService {
     }
 
     /**
+     * C 端商城列表：跨租户浏览所有商家的在售商品，只固定 spu.status = 1，不叠加租户条件。
+     *
+     * <p>与商家后台的 page() 是两套口径：那里按 X-Tenant-Id 圈范围，这里要放开让买家逛遍全场，
+     * 但下架商品绝不能漏进来——所以 status 由服务端钉死为 1，不接受前端传值。
+     * 商家维度用可选的 tenantId 过滤（前端点进某家店铺时用），关键字走标题模糊。
+     * SKU 停用维度这里不逐条筛：当前没有停用单个 SKU 的写入路径，上下架都在 SPU 这一层，
+     * 由 spu.status 挡住已足够；真正的在售 SKU 过滤放在详情里。
+     */
+    public PageResult<StorefrontSpuVO> storefrontPage(StorefrontSpuQuery query) {
+        int pageNum = Math.max(query.getPageNum(), 1);
+        int pageSize = Math.min(Math.max(query.getPageSize(), 1), MAX_PAGE_SIZE);
+
+        LambdaQueryWrapper<Spu> wrapper = new LambdaQueryWrapper<Spu>()
+                .eq(Spu::getStatus, 1)
+                .like(StringUtils.isNotBlank(query.getKeyword()), Spu::getTitle, query.getKeyword())
+                .eq(StringUtils.isNotBlank(query.getTenantId()), Spu::getTenantId, query.getTenantId())
+                // 类目已全局唯一，按 categoryId 精确筛选（不含子类目），与商家后台 spuPage 同口径
+                .eq(query.getCategoryId() != null, Spu::getCategoryId, query.getCategoryId())
+                .orderByDesc(Spu::getCreatedAt);
+
+        IPage<Spu> page = spuMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        List<StorefrontSpuVO> records = page.getRecords().stream().map(this::toStorefrontVO).toList();
+        // 类目名一次批量回填，C 端卡片据此显示类目而不仅是数字 ID
+        Map<Long, String> categoryNames = categoryNameMap(
+                records.stream().map(StorefrontSpuVO::getCategoryId).toList());
+        records.forEach(vo -> vo.setCategoryName(categoryNames.get(vo.getCategoryId())));
+
+        log.info("C端商城分页 keyword={} tenantId={} categoryId={} pageNum={} pageSize={} total={}",
+                query.getKeyword(), query.getTenantId(), query.getCategoryId(), pageNum, pageSize, page.getTotal());
+        return new PageResult<>(records, page.getTotal(), pageNum, pageSize);
+    }
+
+    /**
+     * C 端商品详情：跨租户只读，只放行在售商品。
+     *
+     * <p>不带租户校验，改由 status 把关：下架、草稿或根本不存在，一律回"商品不存在"，
+     * 免得拿这句差异去探测别人名下有哪些下架商品。SKU 只回在售的，停用的规格不给买家看。
+     */
+    public StorefrontSpuDetailVO storefrontDetail(Long id) {
+        Spu spu = requireSpu(id);
+        if (spu.getStatus() == null || spu.getStatus() != 1) {
+            throw new BizException(Code.PARAM_INVALID, "商品不存在");
+        }
+        List<SkuVO> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                        .eq(Sku::getSpuId, id)
+                        .eq(Sku::getStatus, 1)
+                        .orderByAsc(Sku::getId))
+                .stream().map(this::toSkuVO).toList();
+
+        StorefrontSpuDetailVO vo = new StorefrontSpuDetailVO();
+        BeanUtils.copyProperties(spu, vo);
+        vo.setSkus(skus);
+        return vo;
+    }
+
+    /**
      * 修改商品：基础字段直接更新；SKU 列表非空时按整体同步处理，
      * 同步后重算冗余汇总，与详情、列表的展示口径保持一致。
      */
     @Transactional
-    public void update(Long id, SpuUpdateRequest request) {
-        Spu spu = requireSpu(id);
+    public void update(String tenantId, Long id, SpuUpdateRequest request) {
+        Spu spu = requireSpu(id, tenantId);
         requireCategory(request.getCategoryId());
 
         spu.setCategoryId(request.getCategoryId());
@@ -157,7 +225,7 @@ public class SpuService {
         spu.setDetail(request.getDetail());
 
         if (request.getSkus() != null) {
-            syncSkus(id, request.getSkus());
+            syncSkus(tenantId, id, request.getSkus());
             refreshSummary(spu);
         }
         spuMapper.updateById(spu);
@@ -166,8 +234,8 @@ public class SpuService {
     }
 
     /** 上下架状态流转：请求只接受 1 上架与 2 下架，草稿态由创建流程进入。 */
-    public void updateStatus(Long id, SpuStatusRequest request) {
-        Spu spu = requireSpu(id);
+    public void updateStatus(String tenantId, Long id, SpuStatusRequest request) {
+        Spu spu = requireSpu(id, tenantId);
         spu.setStatus(Integer.valueOf(request.getStatus()));
         spuMapper.updateById(spu);
 
@@ -176,8 +244,8 @@ public class SpuService {
 
     /** 删除商品：上架中先下架，删除后级联清理 SKU。 */
     @Transactional
-    public void delete(Long id) {
-        Spu spu = requireSpu(id);
+    public void delete(String tenantId, Long id) {
+        Spu spu = requireSpu(id, tenantId);
         if (spu.getStatus() == 1) {
             throw new BizException(Code.PARAM_INVALID, "商品处于上架中，请先下架再删除");
         }
@@ -187,17 +255,21 @@ public class SpuService {
         log.info("删除商品 spuId={} title={}", id, spu.getTitle());
     }
 
-    /** 调整 SKU 库存：覆盖式设置目标值，同时刷新所属 SPU 的库存汇总。 */
+    /** 调整 SKU 库存：覆盖式设置目标值，同时刷新所属 SPU 的库存汇总，只限本租户的 SKU。 */
     @Transactional
-    public void adjustStock(Long skuId, SkuStockRequest request) {
+    public void adjustStock(String tenantId, Long skuId, SkuStockRequest request) {
         Sku sku = skuMapper.selectById(skuId);
         if (sku == null) {
+            throw new BizException(Code.PARAM_INVALID, "SKU 不存在");
+        }
+        // 跨租户同样答"SKU 不存在"，不给拿别人 SKU 的 ID 来改库存的确认信号
+        if (!Objects.equals(sku.getTenantId(), tenantId)) {
             throw new BizException(Code.PARAM_INVALID, "SKU 不存在");
         }
         sku.setStock(request.getStock());
         skuMapper.updateById(sku);
 
-        Spu spu = requireSpu(sku.getSpuId());
+        Spu spu = requireSpu(sku.getSpuId(), tenantId);
         refreshSummary(spu);
         spuMapper.updateById(spu);
 
@@ -305,11 +377,50 @@ public class SpuService {
         if (!sku.getTenantId().equals(tenantId)) {
             throw new BizException(Code.PARAM_INVALID, "SKU 不属于该租户：" + sku.getSkuCode());
         }
-        Spu spu = requireSpu(sku.getSpuId());
+        // SKU 的租户已经校过，SPU 只能按同一个租户取：租户不同步的商品根本不该被看见
+        Spu spu = requireSpu(sku.getSpuId(), tenantId);
         if (spu.getStatus() != 1 || sku.getStatus() != 1) {
             throw new BizException(Code.PARAM_INVALID, "商品不在售，无法参加秒杀：" + spu.getTitle());
         }
         return buildSnapshot(sku, spu, 0);
+    }
+
+    /**
+     * 反查 SKU 归属：下单前供订单服务跨租户取回这批 SKU 各属于哪个商家、是否在售。
+     *
+     * <p>平台商城下买家的租户和被买商品的租户不是一回事，扣库存、落单都得按商家租户走，
+     * 而商家租户只能由商品侧给出。这里不加任何租户条件，本就是全平台按 skuId 反查。
+     * 查不到的 SKU 直接不出现在结果里、也不报错——缺哪个、是不是跨了商家，交给调用方比对判定，
+     * 免得商品服务凭"缺 SKU"这一件事替订单业务下了结论。
+     */
+    public List<SkuTenantVO> resolveSkuTenants(List<Long> skuIds) {
+        if (skuIds == null || skuIds.isEmpty()) {
+            return List.of();
+        }
+        List<Sku> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>().in(Sku::getId, skuIds));
+        if (skus.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> spuIds = skus.stream().map(Sku::getSpuId).collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, Spu> spuMap = spuMapper.selectList(new LambdaQueryWrapper<Spu>().in(Spu::getId, spuIds))
+                .stream().collect(Collectors.toMap(Spu::getId, spu -> spu));
+
+        List<SkuTenantVO> result = new ArrayList<>(skus.size());
+        for (Sku sku : skus) {
+            Spu spu = spuMap.get(sku.getSpuId());
+            if (spu == null) {
+                // SKU 指向的 SPU 都读不到，属脏数据；按不存在跳过，让调用方据缺失量判"商品不存在"
+                continue;
+            }
+            SkuTenantVO vo = new SkuTenantVO();
+            vo.setSkuId(sku.getId());
+            vo.setTenantId(sku.getTenantId());
+            vo.setSpuStatus(spu.getStatus());
+            vo.setSkuStatus(sku.getStatus());
+            result.add(vo);
+        }
+        log.info("反查SKU归属 请求={} 命中={}", skuIds.size(), result.size());
+        return result;
     }
 
     /**
@@ -443,10 +554,45 @@ public class SpuService {
         return spu;
     }
 
+    /**
+     * 按租户取商品：别人的商品一律答"商品不存在"，与 SKU 快照、库存变更同一口径。
+     * 不能回"无权访问"——那等于承认这个 ID 在别的租户真实存在，商品 ID 是雪花号，
+     * 猜不出来但能验；后台列表拿到全量 ID 时，这句差异就成了跨租户越权的确认手段。
+     */
+    private Spu requireSpu(Long id, String tenantId) {
+        Spu spu = requireSpu(id);
+        if (!Objects.equals(spu.getTenantId(), tenantId)) {
+            throw new BizException(Code.PARAM_INVALID, "商品不存在");
+        }
+        return spu;
+    }
+
+    /**
+     * 类目存在性校验：类目是平台级共享的检索维度，全局唯一一份，商家只能选用不能自建。
+     * 因此这里只校验类目 ID 真存在，不再比对归属——跨租户挂同一个类目是设计允许的。
+     * 查不到就抛"类目不存在"，避免用不同措辞暴露这个 ID 是不是别人的。
+     */
     private void requireCategory(Long categoryId) {
-        if (categoryMapper.selectById(categoryId) == null) {
+        Category category = categoryMapper.selectById(categoryId);
+        if (category == null) {
             throw new BizException(Code.PARAM_INVALID, "类目不存在");
         }
+    }
+
+    /**
+     * 批量回填类目名：列表/商城页拿到 categoryId 只是数字，前端卡片要显示"手机通讯"这样的名字。
+     * 一次按 ID 段查全类目映射，绝不在循环里逐条查库；categoryId 为空的历史数据自然跳过。
+     */
+    private Map<Long, String> categoryNameMap(List<Long> categoryIds) {
+        Set<Long> ids = categoryIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        // 用 HashMap 而非 Map.of()：后者是 ImmutableCollections，get(null) 会抛 NPE，
+        // 而历史商品可能没有 categoryId，回填时按 null 取值要安全
+        Map<Long, String> nameMap = new HashMap<>();
+        if (ids.isEmpty()) {
+            return nameMap;
+        }
+        categoryMapper.selectBatchIds(ids).forEach(c -> nameMap.put(c.getId(), c.getName()));
+        return nameMap;
     }
 
     private void requireSkuSize(List<SkuItem> items) {
@@ -455,14 +601,14 @@ public class SpuService {
         }
     }
 
-    /** SKU 编码唯一性：请求内去重与库内占用两步校验，更新时排除仍保留的既有 SKU */
-    private void requireSkuCodesUnique(List<SkuItem> items, Set<Long> excludeIds) {
+    /** SKU 编码唯一性：请求内去重与库内占用两步校验，库内查重只看本租户，更新时排除仍保留的既有 SKU */
+    private void requireSkuCodesUnique(String tenantId, List<SkuItem> items, Set<Long> excludeIds) {
         Set<String> codes = items.stream().map(SkuItem::getSkuCode).collect(Collectors.toSet());
         if (codes.size() != items.size()) {
             throw new BizException(Code.PARAM_INVALID, "SKU 编码在请求内重复");
         }
         Long exists = skuMapper.selectCount(new LambdaQueryWrapper<Sku>()
-                .eq(Sku::getTenantId, DEFAULT_TENANT_ID)
+                .eq(Sku::getTenantId, tenantId)
                 .in(Sku::getSkuCode, codes)
                 .notIn(!excludeIds.isEmpty(), Sku::getId, excludeIds));
         if (exists > 0) {
@@ -474,11 +620,11 @@ public class SpuService {
      * SKU 整体同步：带 id 更新、无 id 新增、库中缺席的删除。
      * 保留既有 SKU 的 id 与销量，避免订单引用失联、销量被清零。
      */
-    private void syncSkus(Long spuId, List<SkuItem> items) {
+    private void syncSkus(String tenantId, Long spuId, List<SkuItem> items) {
         requireSkuSize(items);
         Set<Long> keepIds = items.stream().map(SkuItem::getId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
-        requireSkuCodesUnique(items, keepIds);
+        requireSkuCodesUnique(tenantId, items, keepIds);
 
         List<Sku> existing = skuMapper.selectList(new LambdaQueryWrapper<Sku>()
                 .eq(Sku::getSpuId, spuId));
@@ -492,7 +638,7 @@ public class SpuService {
         }
         for (SkuItem item : items) {
             if (item.getId() == null) {
-                skuMapper.insert(buildSku(spuId, item));
+                skuMapper.insert(buildSku(tenantId, spuId, item));
                 continue;
             }
             Sku sku = existingMap.get(item.getId());
@@ -511,9 +657,9 @@ public class SpuService {
         }
     }
 
-    private Sku buildSku(Long spuId, SkuItem item) {
+    private Sku buildSku(String tenantId, Long spuId, SkuItem item) {
         Sku sku = new Sku();
-        sku.setTenantId(DEFAULT_TENANT_ID);
+        sku.setTenantId(tenantId);
         sku.setSpuId(spuId);
         sku.setSkuCode(item.getSkuCode());
         sku.setSpecs(item.getSpecs());
@@ -535,6 +681,12 @@ public class SpuService {
 
     private SpuVO toVO(Spu source) {
         SpuVO vo = new SpuVO();
+        BeanUtils.copyProperties(source, vo);
+        return vo;
+    }
+
+    private StorefrontSpuVO toStorefrontVO(Spu source) {
+        StorefrontSpuVO vo = new StorefrontSpuVO();
         BeanUtils.copyProperties(source, vo);
         return vo;
     }

@@ -1,6 +1,8 @@
 package com.boatlay.promo.api.goods;
 
 import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
+import com.boatlay.promo.api.goods.dto.SkuTenantQueryRequest;
+import com.boatlay.promo.api.goods.dto.SkuTenantVO;
 import com.boatlay.promo.api.goods.dto.StockChangeRequest;
 import com.boatlay.promo.common.core.result.Result;
 import org.springframework.cloud.openfeign.FeignClient;
@@ -43,6 +45,14 @@ public interface GoodsStockClient {
      */
     @GetMapping("/skus/{skuId}/snapshot")
     Result<SkuSnapshotVO> snapshot(@PathVariable("skuId") Long skuId, @RequestParam("tenantId") String tenantId);
+
+    /**
+     * 反查 SKU 归属：下单前订单服务跨租户取回这批 SKU 各属于哪个商家、是否在售。
+     * 平台商城下买家租户与被买商品租户不是一回事，扣库存、落单都要按商家租户走。
+     * 恒 200，data 为命中的归属列表；不存在的 SKU 不出现在结果里（不报错，由调用方判缺哪个）。
+     */
+    @PostMapping("/skus/tenants")
+    Result<List<SkuTenantVO>> resolveSkuTenants(@RequestBody SkuTenantQueryRequest request);
 
     /**
      * 活动圈量：建秒杀时把限量额度从商品库存划走，只减库存不计销量。

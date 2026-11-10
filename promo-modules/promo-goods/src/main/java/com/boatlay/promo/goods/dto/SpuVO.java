@@ -15,6 +15,9 @@ public class SpuVO {
 
     private Long categoryId;
 
+    /** 类目名称：由 categoryId 批量回填，前端列表直接展示，不必再查一次类目 */
+    private String categoryName;
+
     private String title;
 
     private String subTitle;

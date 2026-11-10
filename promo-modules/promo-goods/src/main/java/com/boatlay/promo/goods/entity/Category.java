@@ -8,7 +8,8 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 商品类目：树形结构，parent_id 自关联成树。
+ * 商品类目：平台级共享的检索维度，全局唯一一份，商家只选用不自建。
+ * 树形结构，parent_id 自关联成树；不再带租户列——类目是跨商家共用的治理数据。
  */
 @Data
 @TableName("goods_category")
@@ -17,9 +18,6 @@ public class Category {
     /** 雪花 ID：insert 时由 MyBatis-Plus 生成 */
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
-
-    /** 租户 ID：多租户数据隔离的根 */
-    private String tenantId;
 
     /** 父类目 ID：0 表示根节点 */
     private Long parentId;

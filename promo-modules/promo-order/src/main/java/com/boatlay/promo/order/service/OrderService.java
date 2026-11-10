@@ -9,6 +9,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.boatlay.promo.api.goods.GoodsStockClient;
 import com.boatlay.promo.api.goods.dto.SkuQuantityItem;
 import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
+import com.boatlay.promo.api.goods.dto.SkuTenantQueryRequest;
+import com.boatlay.promo.api.goods.dto.SkuTenantVO;
 import com.boatlay.promo.api.goods.dto.StockChangeRequest;
 import com.boatlay.promo.api.order.dto.ActivityOrderStatsVO;
 import com.boatlay.promo.api.order.dto.OrderBriefVO;
@@ -118,23 +120,62 @@ public class OrderService {
     private final RocketMQTemplate rocketMQTemplate;
 
     /**
-     * 创建订单：明细合并 → 扣库存取快照 → 本地事务落单，任一步失败即终止。
+     * 创建订单：明细合并 → 定商家 → 扣库存取快照 → 本地事务落单，任一步失败即终止。
      *
-     * <p>事务边界只圈本地写。RPC 放进事务会长时间占着数据库连接，
-     * 而跨服务的扣减本来也不受本地回滚影响，只能靠反向补偿；
-     * 因此这里用编程式事务划清边界，而不是给方法挂 @Transactional。
+     * <p>平台商城下买家和被买的商品常常不同租户，所以扣库存、落单用的都是"商家租户"而非买家租户：
+     * 先按 SKU 反查出这批货属于哪个商家（resolveSellerTenant），拿它去扣减和写 order.tenant_id，
+     * 商家后台才看得到这笔单。买家租户只留作日志排查，不参与扣减与落单。
+     *
+     * <p>顺序上先定商家、再扣库存：反过来先扣了才发现是跨商家的组合，就得把两边库存都回补一遍。
+     * 事务边界仍只圈本地写，RPC 不进事务，跨服务扣减靠反向补偿——因此用编程式事务而非 @Transactional。
      */
-    public Long create(String tenantId, Long buyerId, OrderCreateRequest request) {
+    public Long create(String buyerTenantId, Long buyerId, OrderCreateRequest request) {
         Map<Long, Integer> quantities = mergeItems(request.getItems());
-        List<SkuSnapshotVO> snapshots = deductStock(tenantId, quantities);
+        String sellerTenantId = resolveSellerTenant(quantities.keySet());
+        log.info("下单 buyerTenantId={} buyerId={} sellerTenantId={} skuCount={}",
+                buyerTenantId, buyerId, sellerTenantId, quantities.size());
 
+        List<SkuSnapshotVO> snapshots = deductStock(sellerTenantId, quantities);
         try {
-            return saveOrder(tenantId, buyerId, request, snapshots);
+            return saveOrder(sellerTenantId, buyerId, request, snapshots);
         } catch (RuntimeException e) {
-            // 订单没落成，库存得还回去
-            restoreStock(tenantId, quantities);
+            // 订单没落成，库存得还回去——还得按当初扣它的那个商家租户还
+            restoreStock(sellerTenantId, quantities);
             throw e;
         }
+    }
+
+    /**
+     * 定商家：拿这批 skuId 反查归属，收敛出唯一的商家租户。
+     *
+     * <p>三条判定：有 SKU 查不到 → 商品不存在；去重后不止一个租户 → 一次只能买同一商家；正好一个 → 用它。
+     * 先判缺失再判跨商家，顺序不能反：查不到的 SKU 若先被并进租户集合，"商品不存在"会被误报成"跨商家"。
+     * 当前前端"立即购买"只送单个 SKU，跨商家那条不会触发，是为将来做购物车同店拆单预留的拦截。
+     */
+    private String resolveSellerTenant(Set<Long> skuIds) {
+        SkuTenantQueryRequest query = new SkuTenantQueryRequest();
+        query.setSkuIds(new ArrayList<>(skuIds));
+
+        Result<List<SkuTenantVO>> result = goodsStockClient.resolveSkuTenants(query);
+        if (result.getCode() != Code.SUCCESS.getCode() || result.getData() == null) {
+            throw new BizException(Code.PARAM_INVALID,
+                    StringUtils.isNotBlank(result.getMessage()) ? result.getMessage() : "商品不存在");
+        }
+
+        Set<Long> foundSkuIds = result.getData().stream()
+                .map(SkuTenantVO::getSkuId).collect(Collectors.toCollection(LinkedHashSet::new));
+        for (Long skuId : skuIds) {
+            if (!foundSkuIds.contains(skuId)) {
+                throw new BizException(Code.PARAM_INVALID, "商品不存在");
+            }
+        }
+
+        Set<String> sellerTenantIds = result.getData().stream()
+                .map(SkuTenantVO::getTenantId).collect(Collectors.toCollection(LinkedHashSet::new));
+        if (sellerTenantIds.size() > 1) {
+            throw new BizException(Code.PARAM_INVALID, "一次只能购买同一商家的商品");
+        }
+        return sellerTenantIds.iterator().next();
     }
 
     /** 同一 SKU 重复提交按累加合并，避免同一 SKU 被拆成多行扣减与展示 */
@@ -441,10 +482,7 @@ public class OrderService {
      * 区分"不存在"与"无权查看"等于告诉试探者这个订单号确实存在。
      */
     public OrderDetailVO detail(Long id, Long userId, String tenantId) {
-        Order order = orderMapper.selectById(id);
-        if (order == null || !(tenantId.equals(order.getTenantId()) || userId.equals(order.getBuyerId()))) {
-            throw new BizException(Code.PARAM_INVALID, "订单不存在");
-        }
+        Order order = requireVisibleOrder(id, userId, tenantId);
 
         List<OrderItem> items = orderItemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
                 .eq(OrderItem::getOrderId, id)
@@ -474,17 +512,37 @@ public class OrderService {
     }
 
     /**
-     * 订单简报（内部只读，供 AI 服务答疑）：按订单号 + 租户 + 买家定位，返回状态与关键时间点。
+     * 订单简报（内部只读，供 AI 服务答疑）：按订单号 + 买家定位，返回状态与关键时间点。
      *
-     * <p>三个条件一起下推：只按订单号查出来再在内存里比对，等于先把别人的单读进内存才做判断；
-     * 本接口对外是买家自助问答，不校验买家就等于同店铺任何账号都能查别人的单。
-     * 不属于该租户或不是本人订单，应答与不存在一致，避免订单号被当成探测探针。
+     * <p>两个条件一起下推：只按订单号查出来再在内存里比对，等于先把别人的单读进内存才做判断；
+     * 不是本人订单，应答与不存在一致，避免订单号被当成探测探针。
      */
-    public OrderBriefVO briefByOrderNo(String orderNo, String tenantId, Long buyerId) {
+    public OrderBriefVO briefByOrderNo(String orderNo, Long buyerId) {
         List<Order> matches = orderMapper.selectList(new LambdaQueryWrapper<Order>()
                 .eq(Order::getOrderNo, orderNo)
-                .eq(Order::getTenantId, tenantId)
                 .eq(Order::getBuyerId, buyerId));
+        Order order = matches.isEmpty() ? null : matches.get(0);
+        if (order == null) {
+            throw new BizException(Code.PARAM_INVALID, "订单不存在");
+        }
+        OrderBriefVO vo = new OrderBriefVO();
+        BeanUtils.copyProperties(order, vo);
+        vo.setStatusText(statusText(order.getStatus()));
+        return vo;
+    }
+
+    /**
+     * 商家侧订单简报（内部只读，供 AI 服务答疑）：按订单号 + 租户定位，同样返回状态与关键时间点。
+     *
+     * <p>与 briefByOrderNo 的区别只在判定维度：买家自助问答必须落到本人单，
+     * 商家看的是自己店里的单，归属由租户判定——订单在本租户名下，店铺客服就能看，
+     * 不再拿登录人 id 去比 buyer_id（商家不是下单人，那样永远查不到）。
+     * 订单不属本租户时应答与不存在一致，避免订单号被当成探测探针。
+     */
+    public OrderBriefVO briefByOrderNoForMerchant(String orderNo, String tenantId) {
+        List<Order> matches = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .eq(Order::getOrderNo, orderNo)
+                .eq(Order::getTenantId, tenantId));
         Order order = matches.isEmpty() ? null : matches.get(0);
         if (order == null) {
             throw new BizException(Code.PARAM_INVALID, "订单不存在");
@@ -584,12 +642,16 @@ public class OrderService {
     /**
      * 取消订单：仅待支付可取消，取消后归还占用的量（归还对象按 activityId 分流，见 cancelUnpaid）。
      *
+     * <p>可见范围与详情一致——本租户的卖家或下单本人，二者之一即可取消：平台商城下买家买的常是
+     * 别家租户的商品，订单落在商家租户下，只按买家租户校验会把买家挡在自己订单之外。回补走的是订单
+     * 归属的商家租户（order.tenant_id），不是买家租户。
+     *
      * <p>顺序是"先本地改状态、后远端回补"。反过来做会更糟：量先还出去而本地取消失败，
      * 订单仍停在待支付，一旦被支付就变成货已发出而库存没扣，方向正好是超卖。
      * 回补失败只记日志——订单已取消，库存差额留给对账兜底。
      */
     public void cancel(Long orderId, Long userId, String tenantId, String reason) {
-        Order order = requireTenantOrder(orderId, tenantId);
+        Order order = requireVisibleOrder(orderId, userId, tenantId);
         if (order.getStatus() != STATUS_UNPAID) {
             throw new BizException(Code.PARAM_INVALID, "仅待支付订单可以取消");
         }
@@ -707,9 +769,9 @@ public class OrderService {
         log.info("订单发货 orderId={} userId={}", orderId, userId);
     }
 
-    /** 确认收货：仅已发货可完成，完成后进终态，不再参与任何流转 */
+    /** 确认收货：仅已发货可完成，完成后进终态，不再参与任何流转。可见范围同取消——卖家或买家本人 */
     public void receive(Long orderId, Long userId, String tenantId) {
-        Order order = requireTenantOrder(orderId, tenantId);
+        Order order = requireVisibleOrder(orderId, userId, tenantId);
         if (order.getStatus() != STATUS_SHIPPED) {
             throw new BizException(Code.PARAM_INVALID, "仅已发货订单可以确认收货");
         }
@@ -818,10 +880,24 @@ public class OrderService {
                 request.getOrderNo(), order.getId(), rows);
     }
 
-    /** 商家侧流转只按租户定位：不属于本租户一律按订单不存在处理，不暴露他租户订单的存在性 */
+    /** 商家侧发货只按租户定位：不属于本租户一律按订单不存在处理，不暴露他租户订单的存在性 */
     private Order requireTenantOrder(Long orderId, String tenantId) {
         Order order = orderMapper.selectById(orderId);
         if (order == null || !tenantId.equals(order.getTenantId())) {
+            throw new BizException(Code.PARAM_INVALID, "订单不存在");
+        }
+        return order;
+    }
+
+    /**
+     * 买家与卖家共见的订单定位：本租户的卖家、或下单本人，二者之一才看得见，都不满足按不存在处理。
+     *
+     * <p>详情、取消、确认收货共用这一条，避免各处又各自写一遍租户判断而分叉。
+     * 跨租户和不存在给同一句"订单不存在"，不单独返 403——分开报就成了探测订单号是否存在的探针。
+     */
+    private Order requireVisibleOrder(Long orderId, Long userId, String tenantId) {
+        Order order = orderMapper.selectById(orderId);
+        if (order == null || !(tenantId.equals(order.getTenantId()) || userId.equals(order.getBuyerId()))) {
             throw new BizException(Code.PARAM_INVALID, "订单不存在");
         }
         return order;

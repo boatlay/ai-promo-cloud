@@ -90,7 +90,7 @@ public class SeckillGrabService {
      * 200 只说明额度扣到了，不等于有单——这两件事之间隔着消息队列，不能对用户承诺得更满。
      */
     public SeckillGrabResultVO grab(Long activityId, Long userId, String tenantId, SeckillGrabRequest request) {
-        SeckillActivityVO activity = requireGrabbable(activityId, tenantId);
+        SeckillActivityVO activity = requireGrabbable(activityId);
         int quantity = activity.getPerUserLimit() == null ? 1 : activity.getPerUserLimit();
 
         Long remaining = stringRedisTemplate.execute(GRAB_SCRIPT,
@@ -135,7 +135,6 @@ public class SeckillGrabService {
      * 峰值时这个接口的调用量比抢购本身还高，任何一次查库都会把刚削掉的峰重新堆回 MySQL。
      */
     public SeckillGrabResultVO result(Long activityId, Long userId, String tenantId) {
-        requireSameTenant(activityId, tenantId);
         Object cached = redisTemplate.opsForValue().get(SeckillCacheKeys.resultKey(activityId, userId));
         if (cached instanceof SeckillGrabResultVO vo) {
             return vo;
@@ -160,12 +159,9 @@ public class SeckillGrabService {
         }
     }
 
-    private SeckillActivityVO requireGrabbable(Long activityId, String tenantId) {
+    private SeckillActivityVO requireGrabbable(Long activityId) {
         SeckillActivityVO activity = activityService.cachedSnapshot(activityId);
-        if (!tenantId.equals(activity.getTenantId())) {
-            // 跨租户与不存在同一应答，理由与活动详情一致
-            throw new BizException(Code.PARAM_INVALID, "秒杀活动不存在");
-        }
+        // 平台商城下买家跨商家抢购，不再校验活动归属租户；能否抢只看状态与时间窗口
         if (activity.getStatus() == null || activity.getStatus() != STATUS_RUNNING) {
             throw new BizException(Code.PARAM_INVALID, notRunningTip(activity.getStatus()));
         }
@@ -193,13 +189,6 @@ public class SeckillGrabService {
             case STATUS_CANCELLED -> "活动已取消";
             default -> "活动不可抢购";
         };
-    }
-
-    private void requireSameTenant(Long activityId, String tenantId) {
-        SeckillActivityVO activity = activityService.cachedSnapshot(activityId);
-        if (!tenantId.equals(activity.getTenantId())) {
-            throw new BizException(Code.PARAM_INVALID, "秒杀活动不存在");
-        }
     }
 
     /**

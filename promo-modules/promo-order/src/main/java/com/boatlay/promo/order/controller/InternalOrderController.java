@@ -27,15 +27,28 @@ public class InternalOrderController {
 
     /**
      * 订单简报：状态、金额、关键时间点，状态文案由本服务翻译好带出。
-     * 租户与买家都由服务间透传的头指定，三条件一起下推；不属于该租户或不是本人订单均按不存在处理。
+     * 归属只按下单人判定，buyerId 由服务间透传的 X-User-Id 指定；不是本人订单按不存在处理。
+     * 刻意不叠加租户条件：平台商城里订单的 tenant_id 记的是卖家租户，买家账号统一落在默认租户，
+     * 带上它会让买家查自己买的别家商品永远落空。
      * 200    成功，data 为订单简报
-     * 400    订单不存在、不属于该租户或不是该买家的单
+     * 400    订单不存在或不是该买家的单
      */
     @GetMapping("/orders/{orderNo}")
     public Result<OrderBriefVO> brief(@PathVariable String orderNo,
-                                      @RequestHeader("X-Tenant-Id") String tenantId,
                                       @RequestHeader("X-User-Id") Long buyerId) {
-        return Result.ok(orderService.briefByOrderNo(orderNo, tenantId, buyerId));
+        return Result.ok(orderService.briefByOrderNo(orderNo, buyerId));
+    }
+
+    /**
+     * 商家侧订单简报：状态、金额、关键时间点，归属只按订单号 + 租户判定（不比对下单人）。
+     * 供 AI 服务在商家后台答疑调用；调用方是店铺客服而非买家本人。
+     * 200    成功，data 为订单简报
+     * 400    订单不存在或不属于该租户
+     */
+    @GetMapping("/orders/{orderNo}/merchant")
+    public Result<OrderBriefVO> merchantBrief(@PathVariable String orderNo,
+                                              @RequestHeader("X-Tenant-Id") String tenantId) {
+        return Result.ok(orderService.briefByOrderNoForMerchant(orderNo, tenantId));
     }
 
     /**

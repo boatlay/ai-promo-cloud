@@ -4,8 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.boatlay.promo.auth.dto.LoginRequest;
 import com.boatlay.promo.auth.dto.LoginVO;
 import com.boatlay.promo.auth.dto.RegisterRequest;
+import com.boatlay.promo.auth.dto.TenantBriefVO;
 import com.boatlay.promo.auth.entity.SysUser;
+import com.boatlay.promo.auth.entity.Tenant;
 import com.boatlay.promo.auth.mapper.RegisterRoleMapper;
+import com.boatlay.promo.auth.mapper.TenantMapper;
 import com.boatlay.promo.auth.mapper.UserMapper;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
@@ -19,6 +22,8 @@ import org.springframework.stereotype.Service;
 import io.jsonwebtoken.Claims;
 
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -30,12 +35,17 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class AuthService {
 
+    /** 缺省租户：注册不传 tenantCode 时落这里，与存量账号、初始化 SQL 同一取值 */
+    private static final String DEFAULT_TENANT_ID = "tenant_default";
+
     /** 自助注册允许选择的身份，其余角色一律不允许由注册接口发放 */
     private static final String ROLE_BUYER = "BUYER";
     private static final String ROLE_MERCHANT = "MERCHANT";
     private static final Set<String> SELF_SERVICE_ROLES = Set.of(ROLE_BUYER, ROLE_MERCHANT);
 
     private final UserMapper userMapper;
+
+    private final TenantMapper tenantMapper;
 
     private final RegisterRoleMapper registerRoleMapper;
 
@@ -91,8 +101,10 @@ public class AuthService {
         log.info("登出请求，token 靠 TTL 自然过期");
     }
 
-    /** 注册：用户名查重后落库，密码 BCrypt 哈希存储，并按所选身份绑定角色。 */
+    /** 注册：先定租户、再查用户名是否重复，密码 BCrypt 哈希存储，并按所选身份绑定角色。 */
     public Long register(RegisterRequest request) {
+        String tenantId = resolveTenantId(request.getTenantCode());
+
         Long exists = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, request.getUsername()));
         if (exists > 0) {
@@ -100,7 +112,7 @@ public class AuthService {
         }
 
         SysUser user = new SysUser();
-        user.setTenantId("tenant_default");
+        user.setTenantId(tenantId);
         user.setUsername(request.getUsername());
         user.setPassword(passwordEncoder.encode(request.getPassword()));
         user.setNickname(request.getNickname() == null
@@ -112,8 +124,30 @@ public class AuthService {
 
         bindSelfServiceRole(user, request.getRoleCode());
 
-        log.info("注册成功 userId={} username={}", user.getId(), user.getUsername());
+        log.info("注册成功 userId={} username={} tenantId={}", user.getId(), user.getUsername(), tenantId);
         return user.getId();
+    }
+
+    /**
+     * 定租户：注册页传了 tenantCode 就要对上一个开通中的租户，空串同样按缺省处理。
+     *
+     * 不存在与已停用合成一句应答：分开回等于拿注册接口探测哪些租户开通过。
+     * 这里不给自动建租户，开通是运营动作（要同时初始化角色和管理账号），
+     * 让一个注册请求顺带开出孤立租户，反而留下比硬编码更难收拾的脏数据。
+     */
+    private String resolveTenantId(String tenantCode) {
+        if (tenantCode == null || tenantCode.isBlank()) {
+            return DEFAULT_TENANT_ID;
+        }
+        String normalized = tenantCode.trim();
+
+        Long active = tenantMapper.selectCount(new LambdaQueryWrapper<Tenant>()
+                .eq(Tenant::getTenantCode, normalized)
+                .eq(Tenant::getStatus, 1));
+        if (active == 0) {
+            throw new BizException(Code.PARAM_INVALID, "租户不存在或已停用");
+        }
+        return normalized;
     }
 
     /**
@@ -136,5 +170,34 @@ public class AuthService {
         }
         registerRoleMapper.bindRole(user.getId(), roleId);
         log.info("注册已绑定身份 userId={} roleCode={} roleId={}", user.getId(), roleCode, roleId);
+    }
+
+    /**
+     * 批量查商家名：给 C 端把商品/活动上的 tenantId 显示成"某某商家"。
+     * 商品服务不该跨库读 promo_auth.tenant，商家名的归属就在本服务，这里只按编码回招牌信息。
+     *
+     * <p>入参是逗号分隔的租户编码，去空去重后一次 in 查回。查不到的编码自然不出现在结果里，
+     * 前端按 tenantId 对不上就不显示，不必为"某个商家名没查到"专门报错。
+     * 只回编码、名称、状态三项，账号相关的字段一概不带。
+     */
+    public List<TenantBriefVO> listTenantBrief(String codes) {
+        if (codes == null || codes.isBlank()) {
+            return List.of();
+        }
+        List<String> codeList = Arrays.stream(codes.split(","))
+                .map(String::trim).filter(code -> !code.isEmpty()).distinct().toList();
+        if (codeList.isEmpty()) {
+            return List.of();
+        }
+
+        return tenantMapper.selectList(new LambdaQueryWrapper<Tenant>()
+                        .in(Tenant::getTenantCode, codeList))
+                .stream().map(tenant -> {
+                    TenantBriefVO vo = new TenantBriefVO();
+                    vo.setTenantCode(tenant.getTenantCode());
+                    vo.setTenantName(tenant.getTenantName());
+                    vo.setStatus(tenant.getStatus());
+                    return vo;
+                }).toList();
     }
 }

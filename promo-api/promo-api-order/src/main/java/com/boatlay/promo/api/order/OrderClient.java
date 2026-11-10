@@ -20,13 +20,20 @@ import org.springframework.web.bind.annotation.RequestHeader;
 public interface OrderClient {
 
     /**
-     * 订单简报：按订单号 + 租户 + 买家定位，statusText 由订单服务翻译好带出。
-     * 400 表示订单不存在、不属于该租户或不是该买家的单。
+     * 订单简报：按订单号 + 买家定位，statusText 由订单服务翻译好带出。
+     * 400 表示订单不存在或不是该买家的单。
      */
     @GetMapping("/orders/{orderNo}")
     Result<OrderBriefVO> brief(@PathVariable("orderNo") String orderNo,
-                               @RequestHeader("X-Tenant-Id") String tenantId,
                                @RequestHeader("X-User-Id") Long buyerId);
+
+    /**
+     * 商家侧订单简报：按订单号 + 租户定位，调用方是商家后台的 AI 答疑。
+     * 归属只判租户、不比对下单人（客服不是买家本人）；400 表示订单不存在或不属于该租户。
+     */
+    @GetMapping("/orders/{orderNo}/merchant")
+    Result<OrderBriefVO> merchantBrief(@PathVariable("orderNo") String orderNo,
+                                       @RequestHeader("X-Tenant-Id") String tenantId);
 
     /**
      * 活动维度的订单统计：供活动复盘用，一次拿到成交笔数、成交额、去重买家与弃单分布。

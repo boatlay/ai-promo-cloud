@@ -5,7 +5,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 注册请求参数：当前版本开放注册到默认租户，生产环境需加邀请码/审核环节。
+ * 注册请求参数：租户由注册页选定，缺省落默认租户，兼容开放注册之前的存量账号。
  */
 @Data
 public class RegisterRequest {
@@ -27,4 +27,11 @@ public class RegisterRequest {
      * 否则任何人调一次注册接口就能拿到全量权限。
      */
     private String roleCode;
+
+    /**
+     * 可选，注册页选择的租户标识（由运营开通后下发，相当于邀请码）。
+     * 传了就必须是开通中的租户，否则直接失败；缺省落 tenant_default，
+     * 让还没有多租户诉求的部署方不必改注册表单。
+     */
+    private String tenantCode;
 }

@@ -1,6 +1,8 @@
 package com.boatlay.promo.goods.controller;
 
 import com.boatlay.promo.api.goods.dto.SkuSnapshotVO;
+import com.boatlay.promo.api.goods.dto.SkuTenantQueryRequest;
+import com.boatlay.promo.api.goods.dto.SkuTenantVO;
 import com.boatlay.promo.api.goods.dto.StockChangeRequest;
 import com.boatlay.promo.common.core.result.Result;
 import com.boatlay.promo.goods.service.SpuService;
@@ -93,5 +95,14 @@ public class InternalStockController {
     @GetMapping("/skus/{skuId}/snapshot")
     public Result<SkuSnapshotVO> snapshot(@PathVariable Long skuId, @RequestParam String tenantId) {
         return Result.ok(spuService.skuSnapshot(skuId, tenantId));
+    }
+
+    /**
+     * 反查 SKU 归属：订单服务下单前跨租户取回这批 SKU 属于哪个商家、是否在售。
+     * 恒 200，data 为命中的归属列表；不存在的 SKU 不出现在结果里，由调用方自行判缺哪个。
+     */
+    @PostMapping("/skus/tenants")
+    public Result<List<SkuTenantVO>> resolveSkuTenants(@Valid @RequestBody SkuTenantQueryRequest request) {
+        return Result.ok(spuService.resolveSkuTenants(request.getSkuIds()));
     }
 }
