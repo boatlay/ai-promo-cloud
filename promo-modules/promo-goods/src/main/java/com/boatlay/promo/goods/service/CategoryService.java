@@ -22,7 +22,12 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 类目管理：树形查询一次查全表在内存组装，增删改负责层级一致性校验（与菜单树同一套规则）。
+ * 类目管理：平台级共享的检索维度，全局唯一一份，商家只选用不自建。
+ * 树形查询一次查全表在内存组装，增删改负责层级一致性校验（与菜单树同一套规则）。
+ *
+ * <p>表已去掉 tenant_id：类目跨商家共用，组树、层级校验、名下商品统计都是全平台口径。
+ * 删除的把关也因此变严——任何一个租户的商品还挂在这个类目上就不能删，否则会把别人正在
+ * 用的检索节点抽走。写权限收在平台管理员手里（见建表脚本与角色绑定），这里只做数据一致性校验。
  */
 @Slf4j
 @Service
@@ -31,9 +36,6 @@ public class CategoryService {
 
     /** 根节点的 parent_id 约定值 */
     private static final long ROOT_PARENT_ID = 0L;
-
-    /** 多租户尚未开放注册流程，当前只存在默认租户，与系统服务保持同一取值 */
-    private static final String DEFAULT_TENANT_ID = "tenant_default";
 
     private final CategoryMapper categoryMapper;
 
@@ -46,7 +48,6 @@ public class CategoryService {
         requireParentExists(parentId);
 
         Category category = new Category();
-        category.setTenantId(DEFAULT_TENANT_ID);
         category.setParentId(parentId);
         category.setName(request.getName());
         category.setSort(request.getSort() == null ? 0 : request.getSort());
@@ -73,7 +74,7 @@ public class CategoryService {
         log.info("修改类目 categoryId={} parentId={} status={}", id, parentId, request.getStatus());
     }
 
-    /** 删除类目：存在子类目或名下商品时拒绝，防止删除后商品失去归属。 */
+    /** 删除类目：存在子类目或名下（全平台）商品时拒绝删除，防止删除后商品失去归属。 */
     @Transactional
     public void delete(Long id) {
         Category category = requireCategory(id);
@@ -83,6 +84,8 @@ public class CategoryService {
         if (children > 0) {
             throw new BizException(Code.PARAM_INVALID, "存在子类目，请先删除子节点");
         }
+        // 类目全局共享，商品统计不能带租户条件：任一租户的商品还在用这个类目就不能删，
+        // 否则把检索节点抽走会让别家正在挂的商品失去归属
         Long spus = spuMapper.selectCount(new LambdaQueryWrapper<Spu>()
                 .eq(Spu::getCategoryId, id));
         if (spus > 0) {
@@ -94,7 +97,7 @@ public class CategoryService {
         log.info("删除类目 categoryId={} name={}", id, category.getName());
     }
 
-    /** 查询完整类目树：同级按 sort 升序。 */
+    /** 查询全平台类目树：同级按 sort 升序。 */
     public List<CategoryTreeNodeVO> tree() {
         List<Category> categories = categoryMapper.selectList(new LambdaQueryWrapper<Category>()
                 .orderByAsc(Category::getSort)
@@ -144,9 +147,13 @@ public class CategoryService {
         return parentId == null ? ROOT_PARENT_ID : parentId;
     }
 
-    /** 父节点校验：除根节点外，目标父必须存在。 */
+    /** 父节点校验：除根节点外，目标父必须存在（全局唯一一份，不再区分归属）。 */
     private void requireParentExists(Long parentId) {
-        if (parentId != ROOT_PARENT_ID && categoryMapper.selectById(parentId) == null) {
+        if (parentId == ROOT_PARENT_ID) {
+            return;
+        }
+        Category parent = categoryMapper.selectById(parentId);
+        if (parent == null) {
             throw new BizException(Code.PARAM_INVALID, "父类目不存在");
         }
     }
@@ -162,7 +169,7 @@ public class CategoryService {
         }
 
         // 一次查全表建映射，从目标父沿 parent_id 向上回溯：遇到自身说明目标是自身的后代
-        Map<Long, Long> parentOf = categoryMapper.selectList(null).stream()
+        Map<Long, Long> parentOf = categoryMapper.selectList(new LambdaQueryWrapper<Category>()).stream()
                 .collect(Collectors.toMap(Category::getId, Category::getParentId));
         Long cursor = parentId;
         while (cursor != null && cursor != ROOT_PARENT_ID) {

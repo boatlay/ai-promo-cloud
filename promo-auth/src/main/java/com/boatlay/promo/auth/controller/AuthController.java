@@ -3,17 +3,22 @@ package com.boatlay.promo.auth.controller;
 import com.boatlay.promo.auth.dto.LoginRequest;
 import com.boatlay.promo.auth.dto.LoginVO;
 import com.boatlay.promo.auth.dto.RegisterRequest;
+import com.boatlay.promo.auth.dto.TenantBriefVO;
 import com.boatlay.promo.auth.service.AuthService;
 import com.boatlay.promo.common.core.result.Result;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 认证接口：登录签发 token、注册、刷新。
@@ -63,12 +68,22 @@ public class AuthController {
 
     /**
      * 注册：当前开放注册到默认租户，生产环境需加邀请码/审核。
-     * 200    成功
+     * 入参 roleCode 可选，只接受 BUYER / MERCHANT，缺省按 BUYER 绑定。
+     * 200    成功，data 为新用户 ID（雪花 ID，序列化为字符串）
      * 400    参数非法或用户名已存在
      */
     @PostMapping("/register")
-    public Result<Void> register(@Valid @RequestBody RegisterRequest request) {
-        authService.register(request);
-        return Result.ok();
+    public Result<Long> register(@Valid @RequestBody RegisterRequest request) {
+        return Result.ok(authService.register(request));
+    }
+
+    /**
+     * 批量查商家名：C 端按商品/活动上的 tenantId 换取"某某商家"，只回编码、名称、状态。
+     * codes 为逗号分隔的租户编码，登录即可访问（本前缀在网关白名单内，招牌信息不敏感）。
+     * 200    成功，data 为商家名数组；查不到的编码不在结果里
+     */
+    @GetMapping("/tenants")
+    public Result<List<TenantBriefVO>> tenants(@RequestParam(required = false) String codes) {
+        return Result.ok(authService.listTenantBrief(codes));
     }
 }

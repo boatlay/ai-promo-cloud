@@ -1,5 +1,6 @@
 package com.boatlay.promo.sys.controller;
 
+import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.boatlay.promo.sys.dto.AssignRolesRequest;
 import com.boatlay.promo.sys.dto.MenuTreeNodeVO;
 import com.boatlay.promo.sys.dto.RoleVO;
@@ -32,6 +33,7 @@ import java.util.List;
 /**
  * 用户管理接口：路径以 /sys 开头，与网关路由前缀保持一致。
  * 身份由网关解析 token 后经 X-User-Id / X-Tenant-Id 透传，本服务只信 Header。
+ * 用户按 X-Tenant-Id 隔离：管理端只管本租户的用户，跨租户的用户一律按"不存在"返回。
  */
 @Slf4j
 @RestController
@@ -42,97 +44,125 @@ public class UserController {
     private final UserService userService;
 
     /**
-     * 用户分页列表：支持用户名模糊、状态过滤。
+     * 用户分页列表：只返本租户的用户，支持用户名模糊、状态过滤。
      * 200    成功，data 为 { records, total, pageNum, pageSize }
      * 400    参数非法
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:list")
     @GetMapping("/users")
-    public Result<PageResult<UserVO>> page(@ModelAttribute UserPageQuery query) {
-        return Result.ok(userService.page(query));
+    public Result<PageResult<UserVO>> page(
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+            @ModelAttribute UserPageQuery query) {
+        requireTenant(tenantId);
+        return Result.ok(userService.page(tenantId, query));
     }
 
     /**
-     * 创建用户：可同时分配初始角色。
+     * 创建用户：落进 X-Tenant-Id 指定的租户，可同时分配初始角色（角色须属本租户）。
      * 200    成功，data 为新用户 ID
-     * 400    参数非法或用户名已存在
+     * 400    参数非法或用户名已存在 / 存在无效或已停用的角色
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:create")
     @PostMapping("/users")
-    public Result<Long> create(@Valid @RequestBody UserCreateRequest request) {
-        return Result.ok(userService.create(request));
+    public Result<Long> create(@RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+                               @Valid @RequestBody UserCreateRequest request) {
+        requireTenant(tenantId);
+        return Result.ok(userService.create(tenantId, request));
     }
 
     /**
-     * 修改用户：昵称与状态。
+     * 修改用户：昵称与状态；只动本租户的用户。
      * 200    成功
-     * 400    参数非法或用户不存在
+     * 400    参数非法或用户不存在（含其它租户的用户）
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:update")
     @PutMapping("/users/{id}")
-    public Result<Void> update(@PathVariable Long id,
+    public Result<Void> update(@RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+                               @PathVariable Long id,
                                @Valid @RequestBody UserUpdateRequest request) {
-        userService.update(id, request);
+        requireTenant(tenantId);
+        userService.update(tenantId, id, request);
         return Result.ok();
     }
 
     /**
-     * 删除用户：连带清理角色关联，内置管理员不可删。
+     * 删除用户：连带清理角色关联，内置管理员不可删；只删本租户的用户。
      * 200    成功
-     * 400    用户不存在
+     * 400    用户不存在（含其它租户的用户）
+     * 401    缺少身份信息 Header
      * 403    试图删除内置管理员
      */
     @RequiresPerms("sys:user:delete")
     @DeleteMapping("/users/{id}")
-    public Result<Void> delete(@PathVariable Long id) {
-        userService.delete(id);
+    public Result<Void> delete(@RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+                               @PathVariable Long id) {
+        requireTenant(tenantId);
+        userService.delete(tenantId, id);
         return Result.ok();
     }
 
     /**
-     * 分配角色：全量覆盖，传入用户最终应拥有的角色 ID 集合。
+     * 分配角色：全量覆盖，传入用户最终应拥有的角色 ID 集合；角色须属本租户。
      * 200    成功
-     * 400    用户不存在，或存在无效/已停用的角色
+     * 400    用户不存在（含其它租户的用户），或存在无效/已停用/其它租户的角色
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:assign")
     @PutMapping("/users/{id}/roles")
-    public Result<Void> assignRoles(@PathVariable Long id,
+    public Result<Void> assignRoles(@RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+                                    @PathVariable Long id,
                                     @RequestBody AssignRolesRequest request) {
-        userService.assignRoles(id, request);
+        requireTenant(tenantId);
+        userService.assignRoles(tenantId, id, request);
         return Result.ok();
     }
 
     /**
-     * 查询用户已分配的角色列表。
+     * 查询用户已分配的角色列表；只查本租户的用户。
      * 200    成功，data 为角色数组
-     * 400    用户不存在
+     * 400    用户不存在（含其它租户的用户）
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:list")
     @GetMapping("/users/{id}/roles")
-    public Result<List<RoleVO>> listRoles(@PathVariable Long id) {
-        return Result.ok(userService.listUserRoles(id));
+    public Result<List<RoleVO>> listRoles(
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+            @PathVariable Long id) {
+        requireTenant(tenantId);
+        return Result.ok(userService.listUserRoles(tenantId, id));
     }
 
     /**
-     * 查询用户菜单树：正常角色菜单并集去重后组装，停用角色/菜单自动失效。
+     * 查询用户菜单树：正常角色菜单并集去重后组装，停用角色/菜单自动失效；只查本租户的用户。
      * 200    成功，data 为树形数组
-     * 400    用户不存在
+     * 400    用户不存在（含其它租户的用户）
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:list")
     @GetMapping("/users/{id}/menus")
-    public Result<List<MenuTreeNodeVO>> listMenus(@PathVariable Long id) {
-        return Result.ok(userService.listUserMenus(id));
+    public Result<List<MenuTreeNodeVO>> listMenus(
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+            @PathVariable Long id) {
+        requireTenant(tenantId);
+        return Result.ok(userService.listUserMenus(tenantId, id));
     }
 
     /**
-     * 查询用户权限标识集合：菜单 perms 去重，供前端按钮级控制。
+     * 查询用户权限标识集合：菜单 perms 去重，供前端按钮级控制；只查本租户的用户。
      * 200    成功，data 为权限标识数组
-     * 400    用户不存在
+     * 400    用户不存在（含其它租户的用户）
+     * 401    缺少身份信息 Header
      */
     @RequiresPerms("sys:user:list")
     @GetMapping("/users/{id}/perms")
-    public Result<List<String>> listPerms(@PathVariable Long id) {
-        return Result.ok(userService.listUserPerms(id));
+    public Result<List<String>> listPerms(
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId,
+            @PathVariable Long id) {
+        requireTenant(tenantId);
+        return Result.ok(userService.listUserPerms(tenantId, id));
     }
 
     /**
@@ -144,8 +174,10 @@ public class UserController {
      */
     @GetMapping("/users/me/menus")
     public Result<List<MenuTreeNodeVO>> myMenus(
-            @RequestHeader(value = "X-User-Id", required = false) Long userId) {
-        return Result.ok(userService.listUserMenus(requireUserId(userId)));
+            @RequestHeader(value = "X-User-Id", required = false) Long userId,
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
+        requireTenant(tenantId);
+        return Result.ok(userService.listUserMenus(tenantId, requireUserId(userId)));
     }
 
     /**
@@ -156,18 +188,29 @@ public class UserController {
      */
     @GetMapping("/users/me/perms")
     public Result<List<String>> myPerms(
-            @RequestHeader(value = "X-User-Id", required = false) Long userId) {
-        return Result.ok(userService.listUserPerms(requireUserId(userId)));
+            @RequestHeader(value = "X-User-Id", required = false) Long userId,
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
+        requireTenant(tenantId);
+        return Result.ok(userService.listUserPerms(tenantId, requireUserId(userId)));
     }
 
     /**
      * Header 设为非必填再自行校验：框架缺头异常不在全局处理器覆盖范围内，
-     * 直接抛会掉进 500 兜底，把“没带身份”这个真实原因掩蔽掉。
+     * 直接抛会掉进 500 兜底，把"没带身份"这个真实原因掩蔽掉。
      */
     private Long requireUserId(Long userId) {
         if (userId == null) {
             throw new BizException(Code.UNAUTHORIZED, "缺少身份信息 Header，请经网关访问");
         }
         return userId;
+    }
+
+    /**
+     * 租户头同 requireUserId 一样非必填再自校验，与商品、订单、角色服务同一口径。
+     */
+    private void requireTenant(String tenantId) {
+        if (StringUtils.isBlank(tenantId)) {
+            throw new BizException(Code.UNAUTHORIZED, "缺少身份信息 Header，请经网关访问");
+        }
     }
 }

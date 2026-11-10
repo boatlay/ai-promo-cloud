@@ -167,16 +167,16 @@ public class SeckillActivityService {
     }
 
     /**
-     * 买家会场：本租户当前正在开抢的活动，按开抢时间正序，售罄的不进列表。
+     * 买家会场：全平台当前正在开抢的活动，按开抢时间正序，售罄的不进列表。
      *
-     * <p>与商家列表的差别有三处：不挂权限码（买家要能看）、只保留落在时间窗口内的排期、
+     * <p>平台商城下买家能逛遍全场，会场自然要跨商家——不再按租户过滤，只认 status 与时间窗口。
+     * 与商家列表的差别有三处：不挂权限码（买家要能看）、只保留落在时间窗口内的排期、
      * 逐条回填实时余量——会场卡片要显示"还剩几件"，而这个数只在 Redis 里。
-     * 单次上限 50 场且只服务会场一个页面，逐条读的往返是可接受的。
+     * 返回项带 tenantId，前端据此显示是哪个商家在办这一场。单次上限 50 场，把逐条读 Redis 的往返压住。
      */
-    public List<SeckillActivityVO> listOnSale(String tenantId) {
+    public List<SeckillActivityVO> listOnSale() {
         LocalDateTime now = LocalDateTime.now();
         List<SeckillActivity> activities = activityMapper.selectList(new LambdaQueryWrapper<SeckillActivity>()
-                .eq(SeckillActivity::getTenantId, tenantId)
                 .eq(SeckillActivity::getStatus, STATUS_RUNNING)
                 .le(SeckillActivity::getStartAt, now)
                 .ge(SeckillActivity::getEndAt, now)
@@ -194,7 +194,7 @@ public class SeckillActivityService {
             vo.setAvailableStock(available);
             onSale.add(vo);
         }
-        log.info("买家会场活动 tenantId={} 候选={} 在售={}", tenantId, activities.size(), onSale.size());
+        log.info("买家会场活动 候选={} 在售={}", activities.size(), onSale.size());
         return onSale;
     }
 
@@ -204,6 +204,27 @@ public class SeckillActivityService {
      */
     public SeckillActivityVO detail(Long id, String tenantId) {
         SeckillActivityVO vo = toVO(requireTenantActivity(id, tenantId));
+        vo.setAvailableStock(readStock(id));
+        return vo;
+    }
+
+    /**
+     * C 端活动详情：跨租户只读，只放行此刻在售的活动。
+     *
+     * <p>与商家/买家共用的 detail(id, tenantId) 分开：那边按租户圈可见范围，是商家后台的边界，不能为商城放开；
+     * 这里对买家敞开，但只认"进行中且落在时间窗口内"。不在售、不存在、别家已收场的活动同一应答
+     * "秒杀活动不存在"，免得这个口变成探测别人名下有哪些活动的探针。剩余额度取 Redis，与列表同口径。
+     */
+    public SeckillActivityVO publicDetail(Long id) {
+        SeckillActivity activity = activityMapper.selectById(id);
+        LocalDateTime now = LocalDateTime.now();
+        boolean onSale = activity != null
+                && activity.getStatus() != null && activity.getStatus() == STATUS_RUNNING
+                && !now.isBefore(activity.getStartAt()) && !now.isAfter(activity.getEndAt());
+        if (!onSale) {
+            throw new BizException(Code.PARAM_INVALID, "秒杀活动不存在");
+        }
+        SeckillActivityVO vo = toVO(activity);
         vo.setAvailableStock(readStock(id));
         return vo;
     }

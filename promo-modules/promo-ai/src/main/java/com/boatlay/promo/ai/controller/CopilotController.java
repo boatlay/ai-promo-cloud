@@ -18,6 +18,7 @@ import com.boatlay.promo.ai.service.OrderExplainService;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
 import com.boatlay.promo.common.core.result.Result;
+import com.boatlay.promo.common.security.perm.RequiresPerms;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -100,16 +101,28 @@ public class CopilotController {
     }
 
     /**
-     * 订单状态答疑：买家查自己的单。订单归属由订单侧按订单号 + 租户 + 买家三条件判定，
+     * 订单状态答疑：买家查自己的单。订单归属由订单侧按订单号 + 买家判定，
      * 别人的单与不存在的单应答一致，不暴露他人订单是否存在。
      */
     @GetMapping("/orders/{orderNo}/explain")
     public Result<OrderExplainVO> explainOrder(@PathVariable String orderNo,
-                                               @RequestHeader(value = "X-User-Id", required = false) String userId,
-                                               @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
+                                               @RequestHeader(value = "X-User-Id", required = false) String userId
+                                                ) {
         Long buyerId = requireUser(userId);
+        return Result.ok(orderExplainService.explain(orderNo, buyerId));
+    }
+
+    /**
+     * 订单状态答疑（商家侧）：店铺客服/运营查本租户的订单进度。
+     * 归属只按订单号 + 租户判定，不比对下单人；跨租户单与不存在应答一致。
+     * 权限同订单列表 {@code order:order:list}，无该权限的账号（如纯买家）给 403。
+     */
+    @GetMapping("/orders/{orderNo}/merchant-explain")
+    @RequiresPerms("order:order:list")
+    public Result<OrderExplainVO> explainOrderForMerchant(@PathVariable String orderNo,
+                                                          @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
         requireTenant(tenantId);
-        return Result.ok(orderExplainService.explain(orderNo, tenantId, buyerId));
+        return Result.ok(orderExplainService.explainForMerchant(orderNo, tenantId));
     }
 
     /**

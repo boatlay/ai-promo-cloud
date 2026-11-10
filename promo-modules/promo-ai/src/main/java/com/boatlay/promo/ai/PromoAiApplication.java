@@ -11,7 +11,7 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
 @SpringBootApplication
 @EnableDiscoveryClient
 @EnableFeignClients(basePackages = {"com.boatlay.promo.api.marketing", "com.boatlay.promo.api.order",
-        "com.boatlay.promo.api.goods"})
+        "com.boatlay.promo.api.goods", "com.boatlay.promo.api.sys"})
 public class PromoAiApplication {
 
     public static void main(String[] args) {

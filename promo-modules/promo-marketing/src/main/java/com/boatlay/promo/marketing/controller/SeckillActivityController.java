@@ -86,17 +86,25 @@ public class SeckillActivityController {
     }
 
     /**
-     * 买家会场：当前正在开抢且仍有额度的活动，按开抢时间正序。
-     * 不挂权限注解——买家登录即可浏览，数据范围由网关注入的租户隔离；
-     * 余量已逐条回填，售罄的不会出现在结果里。
+     * C 端活动详情：跨租户只读，只放行此刻在售的活动，落地页与商城用它。
+     * 不放开老的 /activities/{id}——商家后台还靠它做租户校验，两个口径不能混在一个口子上。
+     * 不在售或不存在统一回"秒杀活动不存在"。
+     * 200    成功
+     */
+    @GetMapping("/activities/{id}/public")
+    public Result<SeckillActivityVO> publicDetail(@PathVariable Long id) {
+        return Result.ok(activityService.publicDetail(id));
+    }
+
+    /**
+     * 买家会场：当前正在开抢且仍有额度的活动，按开抢时间正序，跨商家全平台。
+     * 不挂权限注解、不校验租户——买家登录即可逛遍全场，网关已就 /marketing 前缀验过 token；
+     * 数据范围不再按租户圈，返回项自带 tenantId 供前端标识商家；售罄的不会出现，余量已逐条回填。
      * 200    成功，data 为活动数组，空数组表示当前没有场次
-     * 401    缺少身份信息 Header
      */
     @GetMapping("/activities/on-sale")
-    public Result<List<SeckillActivityVO>> onSale(
-            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantId) {
-        requireTenant(tenantId);
-        return Result.ok(activityService.listOnSale(tenantId));
+    public Result<List<SeckillActivityVO>> onSale() {
+        return Result.ok(activityService.listOnSale());
     }
 
     /**
