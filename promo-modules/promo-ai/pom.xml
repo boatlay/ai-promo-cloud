@@ -79,6 +79,13 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
         </dependency>
+
+        <!-- Sentinel 限流降级：接入控制台实时下发规则，版本由父工程 BOM 管理 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+
         <!-- 服务间负载均衡：SeckillActivityClient 走 lb://promo-marketing 需 loadbalancer 解析实例 -->
         <dependency>
             <groupId>org.springframework.cloud</groupId>

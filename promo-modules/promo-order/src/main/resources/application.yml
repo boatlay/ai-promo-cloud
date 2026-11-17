@@ -32,6 +32,9 @@ spring:
 # 支付回调验签密钥：沙箱阶段用约定密钥模拟签名，接支付宝沙箱时换成官方验签
 # 密钥等敏感项由环境变量注入，不落库不入仓库
 promo:
+  # Sentinel 单机总闸：兜住绕过网关的直连流量，0 或负数关闭
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:200}
   pay:
     notify-secret: ${PAY_NOTIFY_SECRET:ai-promo-cloud-sandbox-pay-secret}
 
@@ -41,3 +44,8 @@ rocketmq:
   name-server: ${ROCKETMQ_ADDR:localhost:9876}
   producer:
     group: promo-order-producer
+
+# Feign 调用纳入 Sentinel 管控：可按接口维度限流，降级兜底也挂在这条链路上
+feign:
+  sentinel:
+    enabled: true

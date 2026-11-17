@@ -35,3 +35,13 @@ rocketmq:
   name-server: ${ROCKETMQ_ADDR:localhost:9876}
   producer:
     group: promo-marketing-producer
+
+# Sentinel 单机总闸：秒杀洪峰由 Lua 预扣吸收，这道闸只防进程过载，阈值放宽
+promo:
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:1000}
+
+# Feign 调用纳入 Sentinel 管控：可按接口维度限流，降级兜底也挂在这条链路上
+feign:
+  sentinel:
+    enabled: true

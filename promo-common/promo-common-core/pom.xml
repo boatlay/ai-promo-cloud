@@ -28,6 +28,13 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- Sentinel 限流拦截与兜底回调，版本由父工程 spring-cloud-alibaba-dependencies 统一管理；
+             只提供拦截器与接口，是否生效取决于服务是否引入 sentinel starter -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-spring-webmvc-6x-adapter</artifactId>
+        </dependency>
+
         <!-- Lombok：版本由父工程 spring-boot-dependencies 统一管理；
              optional 避免传递给依赖本模块的业务服务 -->
         <dependency>

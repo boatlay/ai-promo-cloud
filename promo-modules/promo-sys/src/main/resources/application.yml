@@ -26,3 +26,8 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+
+# Sentinel 单机总闸：兜住绕过网关的直连流量，0 或负数关闭
+promo:
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:200}
