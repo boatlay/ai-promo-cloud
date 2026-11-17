@@ -34,8 +34,16 @@ spring:
 # AI 接口限流：按调用方计固定窗口次数，调用方依次取用户、租户、来源 IP。
 # 大模型按 token 计费，这道闸防的是脚本刷与前端误循环，不是精确的流量整形。
 promo:
+  # Sentinel 单机总闸：放宽档，按次计费额度由 AI 限流器细管，这道闸只防进程过载
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:1000}
   ai:
     rate-limit:
       # 0 表示关闭限流，本地压测时可按需关掉
       limit: ${AI_RATE_LIMIT:30}
       window-seconds: ${AI_RATE_LIMIT_WINDOW:60}
+
+# Feign 调用纳入 Sentinel 管控：可按接口维度限流，降级兜底也挂在这条链路上
+feign:
+  sentinel:
+    enabled: true
