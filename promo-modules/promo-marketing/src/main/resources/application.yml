@@ -1,0 +1,47 @@
+server:
+  port: 8500
+
+spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+
+  application:
+    name: promo-marketing
+
+  cloud:
+    nacos:
+      server-addr: ${NACOS_ADDR:localhost:8848}
+      discovery:
+        namespace: ${NACOS_NAMESPACE:AiPromoCloud-dev}
+        group: DEFAULT_GROUP
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:promo_marketing}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      # 用 0 号库：权限缓存由 sys 写入，读方必须与写方同库；秒杀额度与抢购结果也在这个库
+      database: 0
+
+# RocketMQ：异步下单削峰与延迟消息超时取消
+# starter 绑定的是顶层 rocketmq 前缀，缩进挂到 spring 下面会静默读不到，回落到默认的 localhost:9876
+rocketmq:
+  name-server: ${ROCKETMQ_ADDR:localhost:9876}
+  producer:
+    group: promo-marketing-producer
+
+# Sentinel 单机总闸：秒杀洪峰由 Lua 预扣吸收，这道闸只防进程过载，阈值放宽
+promo:
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:1000}
+
+# Feign 调用纳入 Sentinel 管控：可按接口维度限流，降级兜底也挂在这条链路上
+feign:
+  sentinel:
+    enabled: true

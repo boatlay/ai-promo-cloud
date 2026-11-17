@@ -16,6 +16,13 @@
     <description>营销与秒杀服务：高并发核心，Redis Lua 预扣减 + RocketMQ 异步下单</description>
 
     <dependencies>
+        <!-- Lombok：本模块 Entity/DTO 直接使用，需自行声明（core 中为 optional 不传递） -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>com.boatlay</groupId>
             <artifactId>promo-common-core</artifactId>
@@ -27,6 +34,26 @@
         <dependency>
             <groupId>com.boatlay</groupId>
             <artifactId>promo-common-security</artifactId>
+        </dependency>
+        <!-- 建活动要从 SKU 库存里圈额度，与下单共用同一份库存契约 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-goods</artifactId>
+        </dependency>
+        <!-- 权限缓存 miss 时回源 sys 取用户权限集合 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-sys</artifactId>
+        </dependency>
+        <!-- 秒杀下单的消息体与 topic 约定，发送方（本服务）与消费方（order）共用同一份契约 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-order</artifactId>
+        </dependency>
+        <!-- 内部只读接口的出参 VO 与本服务实现共用一份契约，消费方是 AI 服务 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-marketing</artifactId>
         </dependency>
 
         <dependency>
@@ -41,6 +68,16 @@
         <dependency>
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
+        </dependency>
+
+        <!-- Sentinel 限流降级：接入控制台实时下发规则，版本由父工程 BOM 管理 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
         </dependency>
 
         <dependency>
@@ -58,6 +95,13 @@
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-spring-boot-starter</artifactId>
         </dependency>
+
+        <!-- 测试：JUnit5 与 Mockito，版本由父工程 BOM 统一管理 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -65,6 +109,14 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <source>${java.version}</source>
+                    <target>${java.version}</target>
+                </configuration>
             </plugin>
         </plugins>
     </build>

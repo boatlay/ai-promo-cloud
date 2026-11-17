@@ -1,0 +1,59 @@
+server:
+  port: 8000
+
+spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+
+  application:
+    name: promo-gateway
+
+  cloud:
+    nacos:
+      server-addr: ${NACOS_ADDR:localhost:8848}
+      discovery:
+        namespace: ${NACOS_NAMESPACE:AiPromoCloud-dev}
+        group: DEFAULT_GROUP
+
+    gateway:
+      routes:
+        - id: promo-auth
+          uri: lb://promo-auth
+          predicates:
+            - Path=/auth/**
+
+        - id: promo-sys
+          uri: lb://promo-sys
+          predicates:
+            - Path=/sys/**
+
+        - id: promo-goods
+          uri: lb://promo-goods
+          predicates:
+            - Path=/goods/**
+
+        - id: promo-order
+          uri: lb://promo-order
+          predicates:
+            - Path=/order/**
+
+        - id: promo-marketing
+          uri: lb://promo-marketing
+          predicates:
+            - Path=/marketing/**
+
+        - id: promo-ai
+          uri: lb://promo-ai
+          predicates:
+            - Path=/ai/**
+
+promo:
+  # Sentinel 默认流控：随启动注册，不依赖控制台；阈值 0 或负数表示关闭
+  # promo-marketing 不配（秒杀洪峰由 Redis Lua 预扣吸收，网关不抢这道闸）
+  sentinel:
+    # 普通路由（auth/sys/goods/order）的单路由 QPS 上限
+    qps: ${SENTINEL_GATEWAY_QPS:100}
+    # AI 路由放宽：用户维度额度由 Redis 限流细管，网关只挡突发洪峰
+    ai-qps: ${SENTINEL_GATEWAY_AI_QPS:1000}
+  security:
+    jwt-secret: ${JWT_SECRET:ai-promo-cloud-dev-secret-key-0123456789}

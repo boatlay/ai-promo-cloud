@@ -1,0 +1,6 @@
+NACOS_ADDR: <你的Nacos地址>:8848
+NACOS_NAMESPACE: <你的Nacos命名空间ID>
+# 本服务不连 MySQL，但接口限流计数落在 Redis，缺这段会沿用 application.yml 的 localhost:6379
+REDIS_HOST: <你的Redis地址>
+# 百炼密钥：为空时大模型调用会直接失败，对话与 Copilot 各接口都不通
+DASHSCOPE_API_KEY: <你的百炼API Key>

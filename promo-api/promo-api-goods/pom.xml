@@ -16,6 +16,13 @@
     <description>商品服务的 Feign 客户端及 DTO/VO</description>
 
     <dependencies>
+        <!-- Lombok：请求体直接用 @Data，需自行声明（core 中为 optional 不传递） -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- 统一返回结果，Feign 接口的响应体 -->
         <dependency>
             <groupId>com.boatlay</groupId>
@@ -28,4 +35,16 @@
             <artifactId>spring-cloud-starter-openfeign</artifactId>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <source>${java.version}</source>
+                    <target>${java.version}</target>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

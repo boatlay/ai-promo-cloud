@@ -7,6 +7,9 @@ target/
 hs_err_pid*
 replay_pid*
 
+# ==================== 测试源码（不入库）=======
+**/src/test/
+
 /.idea/
 out/
 *.iws
@@ -35,10 +38,13 @@ file/data/
 
 
 /file/
-/架构.md
+/file/架构.md
 
 # ==================== 操作系统 ====================
 Thumbs.db
 ehthumbs.db
 Desktop.ini
 .DS_Store
+
+# ==================== 本地备忘文件（不入库）=======
+rule-temp.md

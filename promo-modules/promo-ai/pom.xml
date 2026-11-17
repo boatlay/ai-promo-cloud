@@ -13,12 +13,57 @@
 
     <artifactId>promo-ai</artifactId>
 
-    <description>AI 智能服务：营销副驾驶 Copilot，Spring AI Alibaba + LangChain4j</description>
+    <description>AI 智能服务：营销副驾驶 Copilot，基于 Spring AI Alibaba</description>
+
+    <!-- 本模块单独钉 AI 版本：父 pom 全局锁 spring-ai 1.0.0-M2（无 @Tool 注解），
+         子模块 dependencyManagement 优先于父 pom 继承的管理版本，
+         将 spring-ai 系构件抬到 M6、starter 抬到 M6.1，其余模块不受影响。
+         代价：M6.1 编译基线为 Boot 3.3.x 而本模块跑在 3.2.5，
+         启动若出现 NoSuchMethodError/NoClassDefFoundError 需回到全局升级方案 -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-core</artifactId>
+                <version>1.0.0-M6</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-retry</artifactId>
+                <version>1.0.0-M6</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-spring-boot-autoconfigure</artifactId>
+                <version>1.0.0-M6</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.cloud.ai</groupId>
+                <artifactId>spring-ai-alibaba-starter</artifactId>
+                <version>1.0.0-M6.1</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
             <groupId>com.boatlay</groupId>
             <artifactId>promo-common-core</artifactId>
+        </dependency>
+        <!-- 限流计数：AI 接口按次计费，被脚本刷就是真金白银，计数落 Redis 才能多实例共享 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-common-redis</artifactId>
+        </dependency>
+        <!-- 接口权限拦截：商家侧订单答疑要挡"同租户任意登录账号"，判定实现见 security/AiPermChecker -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-common-security</artifactId>
+        </dependency>
+        <!-- 系统服务 Feign 客户端：权限缓存未命中时回源 sys -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-sys</artifactId>
         </dependency>
 
         <dependency>
@@ -35,20 +80,47 @@
             <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
         </dependency>
 
-        <!-- Spring AI Alibaba：大模型调用与 Agent 编排（版本与兼容性见父 pom 注释） -->
+        <!-- Sentinel 限流降级：接入控制台实时下发规则，版本由父工程 BOM 管理 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+
+        <!-- 服务间负载均衡：SeckillActivityClient 走 lb://promo-marketing 需 loadbalancer 解析实例 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
+        </dependency>
+        <!-- 营销服务只读客户端：工具按活动 ID 查真实状态与余量（openfeign 由其传递带入） -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-marketing</artifactId>
+        </dependency>
+        <!-- 订单服务只读客户端：订单答疑按订单号取真实状态与关键时间点 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-order</artifactId>
+        </dependency>
+        <!-- 商品服务只读客户端：生成活动草稿时取 SKU 快照，校验归属、在售状态并拿原价 -->
+        <dependency>
+            <groupId>com.boatlay</groupId>
+            <artifactId>promo-api-goods</artifactId>
+        </dependency>
+
+        <!-- Spring AI Alibaba：大模型调用与 Agent 编排（本模块单独钉 M6.1 以启用 @Tool，见上方 dependencyManagement） -->
         <dependency>
             <groupId>com.alibaba.cloud.ai</groupId>
             <artifactId>spring-ai-alibaba-starter</artifactId>
+            <version>1.0.0-M6.1</version>
         </dependency>
 
-        <!-- LangChain4j：多步推理与 Function Calling（版本由 langchain4j-bom 管理） -->
+        <!-- LangChain4j 已移除：AI 层统一用 Spring AI Alibaba，多步推理与 Function Calling 由其原生承担 -->
+
+        <!-- 测试：JUnit5 与 Mockito，版本由父工程 BOM 统一管理 -->
         <dependency>
-            <groupId>dev.langchain4j</groupId>
-            <artifactId>langchain4j</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.langchain4j</groupId>
-            <artifactId>langchain4j-open-ai</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
@@ -57,6 +129,23 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <source>${java.version}</source>
+                    <target>${java.version}</target>
+                </configuration>
+            </plugin>
+            <!-- 主类以预览特性编译（父 pom compiler 开了 enable-preview），测试 JVM 必须同样开启，
+                 否则 surefire fork 出的 JVM 加载预览版字节码会直接报错 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>--enable-preview</argLine>
+                </configuration>
             </plugin>
         </plugins>
     </build>

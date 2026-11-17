@@ -1,0 +1,51 @@
+server:
+  port: 8400
+
+spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+
+  application:
+    name: promo-order
+
+  cloud:
+    nacos:
+      server-addr: ${NACOS_ADDR:localhost:8848}
+      discovery:
+        namespace: ${NACOS_NAMESPACE:AiPromoCloud-dev}
+        group: DEFAULT_GROUP
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:promo_order}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      # 用 0 号库：权限缓存由 sys 写入，读方必须与写方同库，否则永远 miss
+      database: ${REDIS_DATABASE:0}
+
+# 支付回调验签密钥：沙箱阶段用约定密钥模拟签名，接支付宝沙箱时换成官方验签
+# 密钥等敏感项由环境变量注入，不落库不入仓库
+promo:
+  # Sentinel 单机总闸：兜住绕过网关的直连流量，0 或负数关闭
+  sentinel:
+    qps: ${SENTINEL_SERVICE_QPS:200}
+  pay:
+    notify-secret: ${PAY_NOTIFY_SECRET:ai-promo-cloud-sandbox-pay-secret}
+
+# RocketMQ：消费营销侧的秒杀下单消息，落单后再自发一条延迟消息做超时取消
+# starter 绑定的是顶层 rocketmq 前缀，缩进挂到 spring 下面会静默读不到，回落到默认的 localhost:9876
+rocketmq:
+  name-server: ${ROCKETMQ_ADDR:localhost:9876}
+  producer:
+    group: promo-order-producer
+
+# Feign 调用纳入 Sentinel 管控：可按接口维度限流，降级兜底也挂在这条链路上
+feign:
+  sentinel:
+    enabled: true
