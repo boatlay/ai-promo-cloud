@@ -40,6 +40,19 @@ public class InternalOrderController {
     }
 
     /**
+     * 按订单 ID 查简报：供营销侧做抢购对账。下单消息投递结果不明时，营销侧拿预生成的
+     * orderId 来问"这单在不在"，在则名额保留、不在才回补，避免把已投递的单当成失败而超发。
+     * 判定维度与买家简报一致：订单 ID + 下单人，不是本人的单应答同不存在。
+     * 200    成功，data 为订单简报
+     * 400    订单不存在或不是该买家的单
+     */
+    @GetMapping("/orders/by-id/{orderId}")
+    public Result<OrderBriefVO> briefByOrderId(@PathVariable Long orderId,
+                                               @RequestHeader("X-User-Id") Long buyerId) {
+        return Result.ok(orderService.briefByOrderId(orderId, buyerId));
+    }
+
+    /**
      * 商家侧订单简报：状态、金额、关键时间点，归属只按订单号 + 租户判定（不比对下单人）。
      * 供 AI 服务在商家后台答疑调用；调用方是店铺客服而非买家本人。
      * 200    成功，data 为订单简报

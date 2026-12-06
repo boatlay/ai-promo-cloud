@@ -532,6 +532,26 @@ public class OrderService {
     }
 
     /**
+     * 按订单 ID 查简报（内部只读，供营销侧抢购对账）：存在性判定就靠它。
+     *
+     * <p>秒杀订单的 ID 是抢购时预生成、随下单消息带过来的，营销侧手里没有订单号，
+     * 所以这里只能按 ID 查。同样把买家条件一起下推：对账消息里的 userId 对不上时，
+     * 应答与不存在一致，避免拿别人的订单 ID 反推出存在性。
+     */
+    public OrderBriefVO briefByOrderId(Long orderId, Long buyerId) {
+        Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getBuyerId, buyerId));
+        if (order == null) {
+            throw new BizException(Code.PARAM_INVALID, "订单不存在");
+        }
+        OrderBriefVO vo = new OrderBriefVO();
+        BeanUtils.copyProperties(order, vo);
+        vo.setStatusText(statusText(order.getStatus()));
+        return vo;
+    }
+
+    /**
      * 商家侧订单简报（内部只读，供 AI 服务答疑）：按订单号 + 租户定位，同样返回状态与关键时间点。
      *
      * <p>与 briefByOrderNo 的区别只在判定维度：买家自助问答必须落到本人单，

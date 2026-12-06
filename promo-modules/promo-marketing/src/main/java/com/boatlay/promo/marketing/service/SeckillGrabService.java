@@ -2,6 +2,7 @@ package com.boatlay.promo.marketing.service;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.boatlay.promo.api.order.dto.SeckillOrderMessage;
+import com.boatlay.promo.api.order.dto.SeckillOrderReconcileMessage;
 import com.boatlay.promo.api.order.mq.SeckillMq;
 import com.boatlay.promo.common.core.exception.BizException;
 import com.boatlay.promo.common.core.result.Code;
@@ -12,6 +13,7 @@ import com.boatlay.promo.marketing.dto.SeckillGrabResultVO;
 import com.boatlay.promo.marketing.enums.SeckillGrabStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -20,6 +22,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -52,6 +55,9 @@ public class SeckillGrabService {
     /** 脚本返回：额度键不存在，含未预热与活动刚被结束 */
     private static final int RET_STOCK_MISSING = -1;
 
+    /** 脚本返回：该用户不在已抢名单，这份额度此前已归还过 */
+    private static final int RET_DUPLICATED_REFUND = -2;
+
     /** 脚本返回：额度已售罄 */
     private static final int RET_SOLD_OUT = -2;
 
@@ -60,6 +66,9 @@ public class SeckillGrabService {
 
     /** 结果缓存的存活时长：与订单 30 分钟未支付超时对齐，用户最迟在这个窗口内能查到终态 */
     private static final Duration RESULT_TTL = Duration.ofMinutes(30);
+
+    /** 对账消息的发送超时：此刻已不在请求线程上，但回调线程也不该被 broker 拖住太久 */
+    private static final long RECONCILE_SEND_TIMEOUT_MILLIS = 3000L;
 
     /**
      * 抢购预扣脚本：防重、判量、扣减、落名一次原子完成。
@@ -88,6 +97,9 @@ public class SeckillGrabService {
     /**
      * 抢购：成功即返回排队中，订单是否落成由轮询结果接口给。
      * 200 只说明额度扣到了，不等于有单——这两件事之间隔着消息队列，不能对用户承诺得更满。
+     *
+     * <p>投递走异步：入口只等预扣脚本，不压着请求线程等 broker 应答。投递结果不明的，
+     * 转延迟对账后再定终态，而不是当场回补——回调报异常不代表消息没进 broker。
      */
     public SeckillGrabResultVO grab(Long activityId, Long userId, String tenantId, SeckillGrabRequest request) {
         SeckillActivityVO activity = requireGrabbable(activityId);
@@ -105,29 +117,38 @@ public class SeckillGrabService {
         // 订单号在这里就定下来：一是消费端靠它撞主键去重，二是用户抢完能立刻拿到凭证去查结果
         long orderId = IdWorker.getId();
         SeckillOrderMessage message = buildMessage(orderId, activity, userId, quantity, request);
+        // 排队状态先落缓存：投递结果要等回调才知道，入口不能押着线程等 broker 应答
+        SeckillGrabResultVO queued = writeResult(activityId, userId, SeckillGrabStatus.QUEUED,
+                "抢购成功，正在排队下单", orderId);
         try {
-            SendResult sendResult = rocketMQTemplate.syncSend(SeckillMq.TOPIC_ORDER_CREATE, message);
-            // syncSend 不抛异常也可能是 broker 拒收，应答状态不 OK 一样算没投出去
-            if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
-                throw new IllegalStateException("broker 应答: "
-                        + (sendResult == null ? "null" : sendResult.getSendStatus()));
-            }
+            rocketMQTemplate.asyncSend(SeckillMq.TOPIC_ORDER_CREATE, message, new SendCallback() {
+
+                @Override
+                public void onSuccess(SendResult sendResult) {
+                    // asyncSend 不抛异常也可能是 broker 拒收，应答状态不 OK 一样算没投出去
+                    if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
+                        scheduleReconcile(activityId, userId, quantity, orderId, activity, new IllegalStateException(
+                                "broker 应答: " + (sendResult == null ? "null" : sendResult.getSendStatus())));
+                        return;
+                    }
+                    log.info("秒杀下单消息已投递: activityId={} userId={} orderId={}",
+                            activityId, userId, orderId);
+                }
+
+                @Override
+                public void onException(Throwable e) {
+                    scheduleReconcile(activityId, userId, quantity, orderId, activity, e);
+                }
+            });
         } catch (RuntimeException e) {
-            // 回补自己再失败也只记日志：掩蔽掉投递失败这个主因，排查时就只剩下一个不相干的异常
-            try {
-                refundQuota(activityId, userId, quantity);
-            } catch (RuntimeException refundFailure) {
-                log.error("名额回补失败，需人工对账: activityId={} userId={} quantity={}",
-                        activityId, userId, quantity, refundFailure);
-            }
-            log.error("秒杀下单消息投递失败: activityId={} userId={} orderId={}", activityId, userId, orderId, e);
-            writeResult(activityId, userId, SeckillGrabStatus.FAILED, "活动太火爆，请重新抢购", null);
-            throw new BizException(Code.SYSTEM_ERROR, "活动太火爆，请稍后重试");
+            // 发送动作本身没完成（producer 未就绪、序列化失败），消息确定没出客户端，名额已经扣了就地还掉
+            compensateNow(activityId, userId, quantity, orderId, e);
+            return SeckillGrabResultVO.of(SeckillGrabStatus.FAILED, "活动太火爆，请重新抢购", null);
         }
 
         log.info("秒杀预扣成功: activityId={} userId={} remaining={} orderId={}",
                 activityId, userId, remaining, orderId);
-        return writeResult(activityId, userId, SeckillGrabStatus.QUEUED, "抢购成功，正在排队下单", orderId);
+        return queued;
     }
 
     /**
@@ -140,6 +161,55 @@ public class SeckillGrabService {
             return vo;
         }
         return SeckillGrabResultVO.of(SeckillGrabStatus.NONE, "没有抢购记录或结果已过期", null);
+    }
+
+    /**
+     * 投递结果不明：不判定成败，先投一条延迟对账消息。
+     *
+     * <p>异步回调报异常、应答非 SEND_OK，都不等于消息没进 broker——发送超时、流控都是这个现象，
+     * 消息往往已经落盘。当场回补名额的话，订单稍后照样会被消费出来，一份额度就卖了两单，
+     * 压测里 10% 的超发就是这么来的。所以把判定推到 2 分钟后：拿预生成的 orderId 问订单服务，
+     * 在则名额保留，不在才回补摘名。
+     *
+     * <p>对账消息自己都发不出去，说明 broker 整体不可用，订单是否落成无从确认。
+     * 此时宁可少卖不超发：名额不回补、结果保持排队中，记 error 留给人工按 orderId 收口。
+     */
+    private void scheduleReconcile(Long activityId, Long userId, int quantity, long orderId,
+                                   SeckillActivityVO activity, Throwable cause) {
+        log.error("秒杀下单消息投递结果不明，转延迟对账: activityId={} userId={} orderId={}",
+                activityId, userId, orderId, cause);
+        SeckillOrderReconcileMessage payload = new SeckillOrderReconcileMessage();
+        payload.setOrderId(orderId);
+        payload.setActivityId(activityId);
+        payload.setTenantId(activity.getTenantId());
+        payload.setUserId(userId);
+        payload.setSkuId(activity.getSkuId());
+        payload.setQuantity(quantity);
+        try {
+            rocketMQTemplate.syncSend(SeckillMq.TOPIC_ORDER_RECONCILE,
+                    MessageBuilder.withPayload(payload).build(),
+                    RECONCILE_SEND_TIMEOUT_MILLIS, SeckillMq.DELAY_LEVEL_2_MINUTES);
+        } catch (RuntimeException e) {
+            log.error("对账消息投递失败，名额未回补，需人工核对订单是否落成: activityId={} userId={} orderId={}",
+                    activityId, userId, orderId, e);
+        }
+    }
+
+    /**
+     * 发送动作确定失败的补偿：消息没出客户端，当场还名额，再把结果改成失败。
+     *
+     * <p>回补自己再失败也只记日志：掩蔽掉投递失败这个主因，排查时就只剩下一个不相干的异常，
+     * 对不上的账交给人工按 activityId/userId 核对。
+     */
+    private void compensateNow(Long activityId, Long userId, int quantity, long orderId, Throwable cause) {
+        try {
+            refundQuota(activityId, userId, quantity);
+        } catch (RuntimeException refundFailure) {
+            log.error("名额回补失败，需人工对账: activityId={} userId={} quantity={}",
+                    activityId, userId, quantity, refundFailure);
+        }
+        log.error("秒杀下单消息发送失败: activityId={} userId={} orderId={}", activityId, userId, orderId, cause);
+        writeResult(activityId, userId, SeckillGrabStatus.FAILED, "活动太火爆，请重新抢购", null);
     }
 
     /**
@@ -198,9 +268,13 @@ public class SeckillGrabService {
      * 等于造出一份谁都不认的额度。调用方按返回值决定下一步：投递失败的补偿只留日志，
      * 订单取消那条路要退一步把库存直接还给商品。
      *
+     * <p>归还按名单幂等：脚本先摘名、摘不到就不再加额度。同一条归还被执行两遍的场景不缺——
+     * 消息重投、producer 重发、对账与取消两边各退一次都会命中，第二次直接按已归还应答，
+     * 不会把一份额度加回两遍，调用方也不会再往商品侧退一份。
+     *
      * <p>Redis 异常原样抛出，不在这里吞：消费者要靠它重投，抢单补偿则由调用方按场景兜住。
      *
-     * @return true 名额已还给活动额度；false 额度键已不存在，需由调用方另行处置
+     * @return true 名额已还给活动（含此前已归还的重复请求）；false 额度键已不存在，需由调用方另行处置
      */
     public boolean refundQuota(Long activityId, Long userId, int quantity) {
         Long remaining = stringRedisTemplate.execute(RESTORE_SCRIPT,
@@ -213,6 +287,10 @@ public class SeckillGrabService {
         if (remaining == RET_STOCK_MISSING) {
             log.warn("活动额度键已不存在，名额未还给活动: activityId={} userId={}", activityId, userId);
             return false;
+        }
+        if (remaining == RET_DUPLICATED_REFUND) {
+            log.info("名单里已无此人，按重复归还忽略: activityId={} userId={}", activityId, userId);
+            return true;
         }
         log.info("秒杀名额已归还: activityId={} userId={} quantity={} remaining={}",
                 activityId, userId, quantity, remaining);
