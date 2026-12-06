@@ -32,6 +32,13 @@ public final class SeckillMq {
      */
     public static final String TOPIC_STOCK_RESTORE = "seckill-stock-restore";
 
+    /**
+     * 下单消息投递结果不明 → 由 marketing 延迟自查订单是否落成。
+     * 回调报异常不等于消息没进 broker，当场回补会把"其实已投递"的单变成超发，
+     * 所以判定推迟到订单侧能给出确定答案之后再做。
+     */
+    public static final String TOPIC_ORDER_RECONCILE = "seckill-order-reconcile";
+
     /** order 侧消费秒杀下单消息的消费组 */
     public static final String GROUP_ORDER_SECKILL = "promo-order-seckill";
 
@@ -44,12 +51,24 @@ public final class SeckillMq {
     /** marketing 侧消费名额回补消息的消费组 */
     public static final String GROUP_MARKETING_RESTORE = "promo-marketing-restore";
 
+    /** marketing 侧消费下单对账消息的消费组 */
+    public static final String GROUP_MARKETING_RECONCILE = "promo-marketing-reconcile";
+
     /**
      * 30 分钟对应的延迟等级。
      * RocketMQ 内置延迟档位为 1s 5s 10s 30s 1m 2m 3m 4m 5m 6m 7m 8m 9m 10m 20m 30m 1h 2h，
      * 第 16 档正好 30 分钟；本版本不支持任意时刻投递，超时时长只能取档位值。
      */
     public static final int DELAY_LEVEL_30_MINUTES = 16;
+
+    /**
+     * 对账延迟档位：2 分钟（第 6 档）。
+     * 对账要等下单消息先被消费完：回调超时的消息可能还在 producer 重试或 broker 队列里，
+     * 问得太早会错判成"订单没落成"，名额退掉之后订单又落库，一份额度卖了两回。
+     * 30 秒只覆盖得住网络往返，压测里订单侧消费积压到 40 秒上下，对账抢跑误退了一批单；
+     * 窗口至少要覆盖住积压时长，才谈得上"问一句就能拿到确定答案"。
+     */
+    public static final int DELAY_LEVEL_2_MINUTES = 6;
 
     /**
      * 消费失败后的最大重投次数。

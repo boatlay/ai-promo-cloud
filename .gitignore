@@ -7,7 +7,7 @@ target/
 hs_err_pid*
 replay_pid*
 
-# ==================== 测试源码（不入库）=======
+# ==================== 测试源码=======
 **/src/test/
 
 /.idea/
@@ -46,5 +46,6 @@ ehthumbs.db
 Desktop.ini
 .DS_Store
 
-# ==================== 本地备忘文件（不入库）=======
+# ==================== 本地备忘文件=======
 rule-temp.md
+ListTables.java
