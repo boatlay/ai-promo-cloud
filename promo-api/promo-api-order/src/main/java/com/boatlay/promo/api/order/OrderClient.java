@@ -28,6 +28,15 @@ public interface OrderClient {
                                @RequestHeader("X-User-Id") Long buyerId);
 
     /**
+     * 按订单 ID 查简报：抢购对账用，订单号是营销侧下单后才知道的，这里只有一个预生成 ID。
+     * 400（业务码）表示这单没落成——对账据此判定消息是否真的投出去了；
+     * 调用方只把它当存在性判据，不展示给用户。
+     */
+    @GetMapping("/orders/by-id/{orderId}")
+    Result<OrderBriefVO> briefByOrderId(@PathVariable("orderId") Long orderId,
+                                        @RequestHeader("X-User-Id") Long buyerId);
+
+    /**
      * 商家侧订单简报：按订单号 + 租户定位，调用方是商家后台的 AI 答疑。
      * 归属只判租户、不比对下单人（客服不是买家本人）；400 表示订单不存在或不属于该租户。
      */
